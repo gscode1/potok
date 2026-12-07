@@ -50,7 +50,7 @@ potok agent --agent claude --prompt-file fix.md [--schema out.schema.json]
 
 ### Adapters
 
-One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set.
+One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set. The prompt goes on stdin (both CLIs read a piped stdin as the prompt), so `ps` does not show it.
 
 | Agent | Event stream | Schema enforced by the agent | Session resume | Version |
 | --- | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 
 New work: pi-projects runs every agent with one fixed full-access set of flags.
 
-- `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist.
+- `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist, and pi's default tools.
 - `read`: only read tools and no shell: claude `--tools Read,Grep,Glob`, pi `--tools read,grep,find,ls`.
 
 Agents are not sandboxed; scheduled jobs run in a pi-tick worktree.
