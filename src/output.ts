@@ -38,7 +38,11 @@ function extract(p: Parsed): Checked {
 
 export function check(schema: Schema, p: Parsed): Checked {
   const got = extract(p);
-  if (!got.ok || schema.validate(got.value)) return got;
+  return got.ok ? validate(schema, got.value) : got;
+}
+
+export function validate(schema: Schema, value: unknown): Checked {
+  if (schema.validate(value)) return { ok: true, value };
   const errors = (schema.validate.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`);
   return { ok: false, errors: errors.slice(0, 20) };
 }

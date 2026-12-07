@@ -1,0 +1,154 @@
+// Run state outside the repo: folders, events and the workflow lock (design.md, Run state, Reliability).
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+
+export const stateRoot = () => join(homedir(), ".local", "state", "potok");
+
+export interface Repo {
+  root: string; // this checkout's top folder: steps run here
+  key: string; // <repo>-<hash> of the main checkout, the same from any worktree
+  head: string | null;
+}
+
+export function findRepo(cwd: string): Repo {
+  const git = (...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let root: string;
+  let common: string;
+  try {
+    [root, common] = git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").split("\n") as [string, string];
+  } catch {
+    throw new Error(`${cwd} is not in a git repository`);
+  }
+  const main = basename(common) === ".git" ? dirname(common) : common;
+  let head: string | null = null;
+  try {
+    head = git("rev-parse", "--verify", "-q", "HEAD");
+  } catch {
+    // a repository without commits
+  }
+  return { root, key: `${basename(main)}-${createHash("sha256").update(main).digest("hex").slice(0, 6)}`, head };
+}
+
+export interface Event {
+  type: string;
+  [k: string]: unknown;
+}
+
+// One line per event; a line cut off by a crash is skipped by readers.
+export function appendEvent(file: string, e: Event): void {
+  appendFileSync(file, `${JSON.stringify({ v: 1, t: new Date().toISOString(), ...e })}\n`, { mode: 0o600 });
+}
+
+export function readEvents(file: string): Event[] {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  return text.split("\n").flatMap((l) => {
+    try {
+      return [JSON.parse(l) as Event];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// from pi-projects src/proc.ts: EPERM proves the pid exists; only ESRCH means gone.
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// from pi-projects src/proc.ts: start time as `ps` prints it, to detect pid reuse. In UTC: local time changes with the zone.
+export function processStart(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  if (r.status !== 0 || !r.stdout) return null;
+  return r.stdout.trim().replace(/\s+/g, " ") || null;
+}
+
+// from pi-projects src/proc.ts: alive and still the same process; an unverifiable start time trusts the pid alone.
+export function isSameProcess(pid: number, start: string | null | undefined): boolean {
+  if (!isPidAlive(pid)) return false;
+  if (!start) return true;
+  const now = processStart(pid);
+  return now === null || now === start;
+}
+
+// Before killing, trust only a recorded start time that matches: a reused pid must never be killed.
+export function isSurely(pid: unknown, start: unknown): pid is number {
+  return typeof pid === "number" && typeof start === "string" && isPidAlive(pid) && processStart(pid) === start;
+}
+
+export interface Lock {
+  pid: number;
+  start: string | null;
+  run_id: string;
+}
+
+function readLock(file: string): Lock | null {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Lock;
+  } catch {
+    return null;
+  }
+}
+
+// from pi-projects src/home.ts: the file appears whole or not at all, and only once.
+function writeOnce(file: string, value: unknown): boolean {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  try {
+    linkSync(tmp, file);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+const live = (l: Lock | null): l is Lock => l !== null && isSameProcess(l.pid, l.start);
+
+// from pi-projects src/home.ts: takes the lock or names the live holder (`busy`). A stale
+// lock is removed under an exclusive `.taking` file, or two starters that both read it
+// stale could each remove the other's fresh lock. `stale` is the dead holder, if any.
+export function takeLock(file: string, mine: Lock): { busy?: Lock; stale?: Lock } {
+  const taking = `${file}.taking`;
+  let stale: Lock | undefined;
+  for (let i = 0; i < 3; i++) {
+    const other = readLock(file);
+    if (live(other)) return { busy: other };
+    if (writeOnce(file, mine)) return { stale };
+    stale = other ?? stale;
+    if (writeOnce(taking, mine)) {
+      try {
+        if (!live(readLock(file))) rmSync(file, { force: true });
+      } finally {
+        rmSync(taking, { force: true });
+      }
+    } else {
+      const taker = readLock(taking);
+      if (live(taker)) return { busy: taker }; // about to hold the lock
+      rmSync(taking, { force: true }); // its owner died mid-takeover
+    }
+  }
+  const last = readLock(file); // three rounds lost to racers: answer only what the lock says
+  if (live(last)) return { busy: last };
+  throw new Error(`could not take ${file}`);
+}
+
+export function releaseLock(file: string): void {
+  if (readLock(file)?.pid === process.pid) rmSync(file, { force: true });
+}

@@ -148,7 +148,7 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 - Every step has an `output.json` in its folder:
   - an agent step: as in Layer 1 (validated JSON, or the final message as a JSON string);
   - a shell step: the JSON it wrote to `$POTOK_OUTPUT`, or `null` if it wrote nothing;
-  - a skipped or failed step: `null`.
+  - a skipped or failed step: `null`. Steps skipped because an earlier step failed get no folder, only an event.
 - Shell steps read earlier steps through `POTOK_INPUT_<NAME>`, `POTOK_STEP_<ID>_STATUS`, `POTOK_STEP_<ID>_OUTPUT` (path to `output.json`) and `POTOK_STEP_<ID>_DIR`, usually with `jq`.
 - Every step inherits `potok`'s environment, so tokens such as `GH_TOKEN` come from there. The environment is never written to disk.
 - Prompts use `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects and arrays render as JSON; values of skipped or failed steps render empty.
@@ -172,12 +172,12 @@ Every way a run can end leaves a record and a summary line, and no run is silent
 | Situation | What potok does |
 | --- | --- |
 | Runner killed (pi-tick timeout or `pi-tick kill`, Ctrl+C, an agent stopping it) | On SIGTERM or SIGINT it first writes the run end event and the summary line, then kills all step trees with a 2 s grace. pi-tick sends SIGKILL after a grace: the job's `--kill-grace-ms` on its own timeouts, `pi-tick kill --grace-ms` on a kill, each 5 s by default. potok jobs set `--kill-grace-ms 15000` and are killed with `pi-tick kill <id> --grace-ms 15000` |
-| Runner dies without warning (crash, OOM, SIGKILL) | The run start event holds the runner's pid and start time, and each agent's step start event holds the agent's. `potok show` and `potok log` mark a run as `lost` when its runner is gone and it has no end event. The next run of that workflow, on taking over the stale lock, kills the lost run's surviving agents (checked with `isSameProcess`) |
+| Runner dies without warning (crash, OOM, SIGKILL) | The run start event holds the runner's pid and start time, and each step start event holds the pid and start time of the step's process (`potok agent` or `/bin/sh`). `potok show` and `potok log` mark a run as `lost` when its runner is gone and it has no end event. A lost run's running step survives until the next run of that workflow: on taking over the stale lock, that run finds the lost run from the lock's run id and kills the step's tree, only if its recorded start time matches, so a reused pid is never killed |
 | Unexpected error in potok itself | Caught at the top: error kind `internal`; an agent missing from `PATH` is `spawn_error` |
-| Same workflow started twice | A `lock` file per workflow, created exclusively, holding pid and start time. The second run exits 75 with `busy` in its summary. Taking over a stale lock goes through an exclusive `lock.taking` file, as pi-projects' coordinator does, so two starters cannot both take it |
+| Same workflow started twice | A `lock` file per workflow, holding pid, start time and run id, written to a temp file and hard-linked into place, so it appears whole and only once. The second run exits 75 with `busy` in its summary. Taking over a stale lock goes through an exclusive `lock.taking` file, as pi-projects' coordinator does, so two starters cannot both take it |
 | Agent hangs | Step `timeout` per attempt (default 30m), on wall-clock time; `killTree` ends it. `idle_timeout` is off unless set |
 | Laptop sleeps | `caffeinate -i -w <potok pid>` for the whole run on macOS; deadlines use wall-clock time, so sleep counts |
-| Half-written files | `output.json` and state files are written to a temp file and renamed. A step is `ok` only if its end event says so. Each event is one appended line; if the file does not end in a newline (a torn write), one is written first, and readers skip lines that do not parse |
+| Half-written files | `output.json` and state files are written to a temp file and renamed. A step is `ok` only if its end event says so. Each event is one appended line, and readers skip lines that do not parse (a write cut off by a crash). v1 never appends to a run whose runner died |
 
 ### Reruns
 
@@ -195,7 +195,7 @@ State lives outside the repo, so it is never committed and survives pi-tick remo
 ~/.local/state/potok/<repo>-<hash>/<name>/<run-id>/
 ```
 
-- `<repo>` is the main checkout's folder name and `<hash>` the first 6 hex characters of a SHA-256 of its path, both from `git rev-parse --path-format=absolute --git-common-dir`. This gives the same answer inside a pi-tick worktree, and two repos named `app` stay apart.
+- `<repo>` is the main checkout's folder name and `<hash>` the first 6 hex characters of a SHA-256 of its path, both from `git rev-parse --path-format=absolute --git-common-dir`. This gives the same answer inside a pi-tick worktree, and two repos named `app` stay apart. Outside a git repository `potok run` exits 2.
 - `<run-id>` is `YYYYMMDD-HHMMSS-xxxx` in local time with 4 random hex characters. `potok show <run-id>` finds a run by its id alone.
 - Folders are created with mode 0700. Runs are never pruned in v1.
 
@@ -212,7 +212,7 @@ A failed run is understood from its summary line, on the phone or in an agent's 
 ```
 ~/.local/state/potok/<repo>-<hash>/<name>/<run-id>/
   events.jsonl            # the only record; status is derived from it
-  steps/<n>-<id>/
+  steps/<nn>-<id>/        # 01-test, 02-fix: file order
     cmd | prompt.md       # what ran, after templating
     output.json           # the step's output
     attempt-<n>/
@@ -233,14 +233,14 @@ Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
 | `step_start` | `step`, `attempt`, `pid`, `pid_start` |
 | `verify` | `step`, `attempt`, `exit`, `ms` |
 | `reask` | `step`, `attempt`, `ok` |
-| `step_end` | `step`, `attempt`, `status`, `error`, `message`, `ms`, `tokens`, `cost` |
+| `step_end` | `step`, `attempt`, `status`, `error`, `message`, `ms`, `tokens`, `cost`; one per attempt, the last decides; a skipped step has attempt 0 |
 | `run_end` | `status`, `error`, `summary` |
 
 Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error`, `killed`, `spawn_error`, `internal`. A run without `run_end` whose runner is gone shows as `lost`.
 
 ### Summary line
 
-`potok run` prints only progress lines and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary.
+`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary.
 
 ```
 potok: fix_tests ok in 4m12s · 1 ran, 2 skipped · $0.42 · run 20261207-030000-ab12

@@ -17,3 +17,27 @@ export function testEnv(home: string, extra: Record<string, string> = {}): NodeJ
 export function potok(args: string[], o: { home: string; cwd?: string; env?: Record<string, string>; timeout?: number }) {
   return spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: o.timeout ?? 20_000, cwd: o.cwd, env: testEnv(o.home, o.env) });
 }
+
+// A git repository without commits, as `git init` leaves it.
+export function gitRepo(): string {
+  const dir = tempDir("potok-repo-");
+  spawnSync("git", ["init", "-q"], { cwd: dir });
+  return dir;
+}
+
+export async function waitFor(what: string, cond: () => boolean, ms = 10_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

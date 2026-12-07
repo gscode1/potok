@@ -47,7 +47,7 @@ export function duration(s: string, zero = false): number {
 }
 
 // YYYYMMDD-HHMMSS-xxxx in local time, as run ids (design.md, Run state).
-function runId(d = new Date()): string {
+export function runId(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${randomBytes(2).toString("hex")}`;
 }
@@ -97,7 +97,7 @@ function schemaFrom(file: string): Schema {
 }
 
 // Temp file and rename, so a reader never sees half a file.
-function writeJson(file: string, value: unknown): void {
+export function writeJson(file: string, value: unknown): void {
   writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
 }
