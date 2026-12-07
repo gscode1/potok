@@ -16,6 +16,7 @@ interface StepView {
   tokens: { input: number; output: number };
   cost: number;
   agent?: string;
+  commit?: string | null; // isolated steps: their worktree's HEAD
 }
 
 const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
@@ -33,7 +34,7 @@ export function readRun(dir: string) {
     if (e.type !== "step_start" && e.type !== "step_end") continue;
     const s = steps.get(String(e.step)) ?? { step: String(e.step), status: "", attempts: 0, error: null, message: "", ms: 0, tokens: { input: 0, output: 0 }, cost: 0 };
     const t = e.tokens as StepView["tokens"] | null;
-    Object.assign(s, e.type === "step_start" ? { status: "running", agent: e.agent } : { status: e.status, error: e.error ?? null, message: e.message ?? "" }, {
+    Object.assign(s, e.type === "step_start" ? { status: "running", agent: e.agent } : { status: e.status, error: e.error ?? null, message: e.message ?? "", ...("commit" in e ? { commit: e.commit } : {}) }, {
       attempts: Math.max(s.attempts, Number(e.attempt ?? 0)), ms: s.ms + Number(e.ms ?? 0), cost: s.cost + Number(e.cost ?? 0),
       tokens: { input: s.tokens.input + (t?.input ?? 0), output: s.tokens.output + (t?.output ?? 0) },
     });
@@ -129,6 +130,8 @@ function show(id: string, step: string | undefined, json: boolean): number {
   for (const s of r.steps) {
     const tokens = s.tokens.input + s.tokens.output;
     say(`  ${s.step.padEnd(16)} ${s.status.padEnd(8)} ${s.attempts > 1 ? `${s.attempts} attempts ` : ""}${s.status === "skipped" ? "" : human(s.ms)}${tokens ? ` · ${tokens} tokens` : ""}${s.cost ? ` · ${cost(s.cost)}` : ""}${s.error ? ` · ${s.error}` : ""}`.trimEnd());
+    const wt = !["ok", "running"].includes(s.status) && join(dir, "steps", stepDir(s.step) ?? "-", "wt");
+    if (wt && existsSync(wt)) say(`    worktree kept: ${wt}`);
   }
   const failed = r.steps.find((s) => s.step === r.failed_step);
   const sd = failed && stepDir(failed.step);

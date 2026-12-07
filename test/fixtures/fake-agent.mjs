@@ -2,7 +2,7 @@
 // A stand-in for claude and pi, steered by FAKE_* variables (see test/agent.test.ts).
 // Call n (counted in FAKE_COUNT) plays the n-th of FAKE_STREAMS and writes FAKE_ARGV
 // and FAKE_STDIN with a ".n" suffix after the first call.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
@@ -16,6 +16,8 @@ const stream = env.FAKE_STREAMS ? env.FAKE_STREAMS.split(",")[n - 1] : env.FAKE_
 if (env.FAKE_ARGV) writeFileSync(env.FAKE_ARGV + suffix, JSON.stringify(process.argv.slice(2)));
 if (env.FAKE_STDIN) writeFileSync(env.FAKE_STDIN + suffix, readFileSync(0));
 if (env.FAKE_TEXT) process.stderr.write(`${env.FAKE_TEXT}\n`);
+// FAKE_RUN: a shell command run in the agent's cwd first, as an agent's edits would be.
+if (env.FAKE_RUN) spawnSync("/bin/sh", ["-c", env.FAKE_RUN], { stdio: "ignore" });
 // FAKE_DRIP: print that many lines, the first at once, then one every 200 ms, before the stream.
 const drip = Number(env.FAKE_DRIP ?? 0);
 for (let i = 0; i < drip; i++) {

@@ -60,7 +60,7 @@ steps:
     run: jq -r .summary "$POTOK_STEP_FIX_OUTPUT" > "$POTOK_RUN_DIR/report.md"
 ```
 
-More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude review a PR, jq keeps checked fields, gh posts), `release_notes`, `triage_issue` (read-only agent, dry run by default).
+More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude review a PR, jq keeps checked fields, gh posts), `release_notes`, `triage_issue` (read-only agent, dry run by default), `two_fixes` (competing fixes in worktrees, one merged).
 
 ### Step fields
 
@@ -69,7 +69,7 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | `id` | Required, `[a-z0-9_]+`, unique |
 | `run` | Shell command, `/bin/sh -c`. Never templated |
 | `agent` + `prompt` or `prompt_file` | `claude` or `pi`. `prompt_file` is relative to the workflow file |
-| `cwd` | Where the step runs, relative to the repo root (the default) |
+| `cwd` | Where the step runs, relative to the repo root (the default), or to the worktree of an isolated step |
 | `model`, `permission` | Agent steps. `permission: edit` (default) or `read` (read tools only, no shell) |
 | `output_schema` | JSON Schema the output must match. Agents are asked for it and re-asked once; shell output is checked as is |
 | `verify` | Agent steps: a shell check after each attempt; non-zero exit fails the attempt (`verify_failed`) |
@@ -79,8 +79,9 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | `idle_timeout` | Agent steps: fail when the agent prints nothing this long. Off by default; tests are silent for long |
 | `continue_on_error` | `true`: later steps run even if this one fails; the run ends `ok_with_errors` |
 | `depends_on` | Steps above this one that it waits for; default all of them. See Parallel steps |
+| `isolate` | `worktree`: the step runs in its own git worktree. See Worktrees |
 
-Unknown fields are errors. Per-step `isolate: worktree` is not built yet and is refused.
+Unknown fields are errors.
 
 ### The YAML trap
 
@@ -123,7 +124,27 @@ A step without `depends_on` waits for every step above it. `depends_on` lists on
 
 - References and `$POTOK_STEP_<ID>_*` work only for steps this one depends on, directly or through another; `validate` checks references.
 - A failure starts nothing new (no new step, no next attempt); running steps finish, the rest are skipped.
-- Side by side steps share one checkout. Do not run two steps that edit (shell steps or `permission: edit` agents) side by side; `validate` warns. Make one depend on the other.
+- Side by side steps share one checkout. Do not run two steps that edit (shell steps or `permission: edit` agents) side by side; `validate` warns. Make one depend on the other, or give each `isolate: worktree`.
+
+### Worktrees
+
+`isolate: worktree` runs a step in its own git worktree, `{{steps.<id>.dir}}/wt` (`$POTOK_STEP_<ID>_DIR/wt`), checked out at the commit potok started on. From `examples/two_fixes.yaml`, claude and pi each try a fix, a read-only agent picks one, and a shell step merges it:
+
+```yaml
+  - id: fix_a
+    depends_on: [test]
+    if: steps.test.output.result == fail
+    isolate: worktree
+    continue_on_error: true
+    agent: claude
+    verify: npm test
+```
+
+- Only committed files are there: no `node_modules`, `.env`, build output or uncommitted changes. The step installs dependencies itself (`npm ci` first in its prompt or command).
+- Tell the agent to commit on the detached HEAD and not to create a branch: a branch made in a worktree stays in the repo. `potok show <run-id> --json` gives each isolated step's `commit`, its worktree's HEAD; equal to the start commit means it did not commit.
+- Merge in a later step of the same run (`git merge --ff-only <commit>` in the checkout). After a run that ends `ok` or `ok_with_errors` potok removes the worktrees of ok steps, and commits only they held are lost. A failed run keeps all of them; `potok show` names those of failed steps. Clean up with `git worktree remove --force <path>`.
+- Such a merge puts agent code into the checkout that nobody reviewed. Review it before pushing, and never merge on text from untrusted authors.
+- A worktree is not a sandbox: an editing agent can still write outside it.
 
 ### Attempts and verify
 

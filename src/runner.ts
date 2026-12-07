@@ -1,5 +1,5 @@
 // `potok run`: the steps of one workflow, up to 4 at a time (design.md, Layer 2 and Reliability).
-import { spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -86,6 +86,10 @@ function tail(file: string, bytes: number): string {
   return buf.toString("utf8", 0, n).trim();
 }
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
+
+// `git -C <dir> <command> <subcommand> ...`. Not spawnSync: a large checkout must not hold up signal handling.
+const git = (args: string[]) => new Promise<void>((done, fail) =>
+  execFile("git", args, (err, _out, stderr) => (err ? fail(new Error(`git ${args[2]} ${args[3]} failed: ${stderr?.trim() || err.message}`)) : done())));
 
 // A lost run's steps may still be running: kill every attempt without a step_end, if its pid
 // is surely still that process. verify_start and step_start of one attempt may both match;
@@ -237,10 +241,13 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     return env;
   };
 
+  // An isolated step's cwd is relative to its worktree.
+  const cwdOf = (step: Step, dir: string) => resolve(step.isolate ? join(dir, "wt") : repo.root, step.cwd ?? ".");
+
   const shellAttempt = async (step: Step, attempt: number, dir: string, adir: string): Promise<Outcome> => {
     const outFile = join(adir, "out.log");
     const outputFile = join(adir, "output.json");
-    const end = await spawnStep(["/bin/sh", "-c", step.run!], resolve(repo.root, step.cwd ?? "."), stepEnv(step, dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, (pid) => {
+    const end = await spawnStep(["/bin/sh", "-c", step.run!], cwdOf(step, dir), stepEnv(step, dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, (pid) => {
       running.get(step.id)!.pid = pid;
       emit({ type: "step_start", step: step.id, attempt, pid, pid_start: processStart(pid) });
     });
@@ -262,7 +269,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
 
   // One `potok agent` call, in its own process group like a shell step, then verify.
   const agentAttempt = async (step: Step, attempt: number, dir: string, adir: string, prompt: string): Promise<Outcome> => {
-    const cwd = resolve(repo.root, step.cwd ?? ".");
+    const cwd = cwdOf(step, dir);
     writeFileSync(join(adir, "prompt.md"), prompt, { mode: 0o600 });
     const argv = [
       process.execPath, ...process.execArgv, process.argv[1]!, "agent", "--agent", step.agent!, "--prompt-file", join(adir, "prompt.md"),
@@ -312,6 +319,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       const prompt = step.prompt === undefined ? "" : render(step.prompt, values);
       writeFileSync(join(dir, step.agent ? "prompt.md" : "cmd"), step.agent ? prompt : step.run!, { mode: 0o600 });
       if (step.agent && step.schema) writeJson(join(dir, "schema.json"), step.schema);
+      // At the run's starting commit; a failure is internal, so it is not retried.
+      if (step.isolate) {
+        await git(["-C", repo.root, "worktree", "add", "--detach", join(dir, "wt"), repo.head ?? "HEAD"]);
+        if (ended) return;
+      }
       let o: Outcome | undefined;
       let attempt = 0;
       while (attempt < step.attempts) {
@@ -328,7 +340,9 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         const ms = Date.now() - t;
         counts.cost += o.cost ?? 0;
         if (!step.agent) writeJson(join(adir, "result.json"), { status: o.status, error: o.error, message: o.message, ms });
-        emit({ type: "step_end", step: step.id, attempt, status: o.status, error: o.error, message: o.message, ms, tokens: o.tokens ?? null, cost: o.cost ?? null });
+        // The worktree's HEAD: equal to run_start.head when the step did not commit.
+        const commit = step.isolate ? { commit: spawnSync("git", ["-C", join(dir, "wt"), "rev-parse", "HEAD"], { encoding: "utf8" }).stdout?.trim() || null } : {};
+        emit({ type: "step_end", step: step.id, attempt, status: o.status, error: o.error, message: o.message, ms, tokens: o.tokens ?? null, cost: o.cost ?? null, ...commit });
         progress(step, attempt, o, ms);
         // A kill or a missing program will not go better a second time; after another step failed the run, no more tries.
         if (o.status === "ok" || o.error === "spawn_error" || o.error === "internal" || o.error === "killed" || failed) break;
@@ -376,6 +390,10 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   } finally {
     // Until the kills are done, so a second signal does not end potok halfway through them.
     await killing;
+    // Best effort and silent, so the summary stays the last line. A run that failed keeps every
+    // worktree for diagnosis, and so does a failed step.
+    const remove = exitCode === 0 ? wf.steps.filter((s) => s.isolate && values.steps[s.id]?.status === "ok") : [];
+    for (const s of remove) await git(["-C", repo.root, "worktree", "remove", "--force", join(values.steps[s.id]!.dir, "wt")]).catch(() => {});
     for (const sig of signals) process.off(sig, onSignal);
   }
   return exitCode;

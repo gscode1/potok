@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { agents, events } from "../src/agents.ts";
 import { cost } from "../src/show.ts";
 import { processStart } from "../src/state.ts";
-import { cli, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
+import { cli, commitAll, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
 
@@ -186,4 +186,19 @@ test("--json escapes C1 controls; validate and run escape the workflow file's te
 
 test("costs under half a cent do not show as $0.00", T, () => {
   assert.deepEqual([0, 0.001, 0.0049, 0.005, 0.42].map(cost), ["", "<$0.01", "<$0.01", "$0.01", "$0.42"]);
+});
+
+test("show: an isolated step's commit, and the worktree kept for a step that failed", T, () => {
+  const repo = gitRepo();
+  const home = tempDir("potok-home-");
+  writeFileSync(join(repo, "wf.yaml"), `name: iso\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n  - id: b\n    isolate: worktree\n    run: exit 3\n  - id: c\n    run: "true"\n`);
+  const head = commitAll(repo);
+  const r = potok(["run", "wf.yaml"], { home, cwd: repo });
+  assert.equal(r.status, 1, r.stdout);
+  const id = r.stdout.trim().split(" ").at(-1)!;
+  const j = JSON.parse(potok(["show", id, "--json"], { home }).stdout) as { dir: string; steps: { step: string; commit?: string }[] };
+  assert.deepEqual(j.steps.map((s) => [s.step, s.commit]), [["a", head], ["b", head], ["c", undefined]]);
+  const text = potok(["show", id], { home }).stdout;
+  assert.match(text, new RegExp(`\\n  b +failed .*exit_code\\n    worktree kept: ${join(j.dir, "steps/02-b/wt")}\\n  c +skipped\\n`));
+  assert.doesNotMatch(text, /01-a\/wt/); // only for steps that did not end ok
 });

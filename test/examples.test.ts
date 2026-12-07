@@ -5,7 +5,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { example, potok, tempDir } from "./helpers.ts";
+import { commitAll, example, fixture, git, gitEnv, gitRepo, potok, tempDir } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
 const dir = example("");
@@ -68,4 +68,43 @@ test("pr_review posts only plain diff paths, sane lines, severity and area", T, 
   const post = spawnSync("/bin/sh", ["-c", run("post")], { env: { ...env, POTOK_STEP_MERGE_OUTPUT: join(d, "merge.json"), POTOK_STEP_DIR: d }, encoding: "utf8" });
   assert.equal(post.status, 0, post.stderr);
   assert.equal(readFileSync(join(d, "posted.md"), "utf8"), "### Automated review: 2 findings\n- high security: `src/a.ts:3`\n- high correctness: `src/a.ts:?`\n");
+});
+
+// two_fixes with fake agents: fix_a commits its fix, fix_b leaves it uncommitted; pick's answer is the test's.
+function twoFixes(pick: string) {
+  const repo = gitRepo();
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "test -e fixed" } }));
+  const start = commitAll(repo);
+  const d = tempDir();
+  const stream = readFileSync(fixture("claude-schema-ok.jsonl"), "utf8")
+    .replaceAll('"word":"banana","n":6', `"pick":"${pick}"`).replaceAll('\\"word\\":\\"banana\\",\\"n\\":6', `\\"pick\\":\\"${pick}\\"`);
+  writeFileSync(join(d, "claude.jsonl"), stream);
+  writeFileSync(join(d, "pi"), `#!/bin/sh\nFAKE_STREAM=${fixture("pi-ok.jsonl")} exec "${process.execPath}" "${fixture("fake-agent.mjs")}" "$@"\n`);
+  chmodSync(join(d, "pi"), 0o755);
+  const env = {
+    ...gitEnv, POTOK_CLAUDE_BIN: fixture("fake-agent.mjs"), POTOK_PI_BIN: join(d, "pi"), FAKE_STREAM: join(d, "claude.jsonl"),
+    FAKE_RUN: 'case "$(pwd -P)" in *fix_a/wt) touch fixed && git add fixed && git commit -qm fix;; *fix_b/wt) touch fixed;; esac',
+  };
+  const home = tempDir("potok-home-");
+  const r = potok(["run", example("two_fixes.yaml")], { home, cwd: repo, env, timeout: 60_000 });
+  const worktrees = git(repo, "worktree", "list", "--porcelain").stdout.split("\n").filter((l) => l.startsWith("worktree ")).length;
+  return { repo, start, r, last: r.stdout.trim().split("\n").at(-1)!, worktrees };
+}
+
+test("two_fixes merges the picked, committed fix and removes the worktrees", { timeout: 90_000 }, () => {
+  const t = twoFixes("fix_a");
+  assert.equal(t.r.status, 0, t.r.stdout + t.r.stderr);
+  assert.match(t.last, /^potok: two_fixes ok in \d+s · 6 ran, 0 skipped · /);
+  assert.notEqual(git(t.repo, "rev-parse", "HEAD").stdout.trim(), t.start);
+  assert.ok(existsSync(join(t.repo, "fixed")));
+  assert.equal(t.worktrees, 1);
+});
+
+test("two_fixes fails when the picked fix was not committed, and keeps the worktrees", { timeout: 90_000 }, () => {
+  const t = twoFixes("fix_b");
+  assert.equal(t.r.status, 1, t.r.stdout + t.r.stderr);
+  for (const f of ["fix_a", "fix_b"]) assert.match(t.r.stdout, new RegExp(`two_fixes ${f} ok attempt 1/2`)); // verify passed for both
+  assert.match(t.last, /^potok: two_fixes failed at apply \(exit_code\) after \d+s: exit 1: the picked fix was not committed · /);
+  assert.equal(git(t.repo, "rev-parse", "HEAD").stdout.trim(), t.start);
+  assert.equal(t.worktrees, 3);
 });

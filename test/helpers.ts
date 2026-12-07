@@ -26,6 +26,17 @@ export function gitRepo(): string {
   return dir;
 }
 
+// For commits in tests and in their steps: a fixed author, and none of the user's git config (signing, hooks).
+export const gitEnv = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+export const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitEnv } });
+
+// Commits everything in the repo; returns the new HEAD.
+export function commitAll(repo: string): string {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "c");
+  return git(repo, "rev-parse", "HEAD").stdout.trim();
+}
+
 export async function waitFor(what: string, cond: () => boolean, ms = 10_000): Promise<void> {
   const until = Date.now() + ms;
   while (!cond()) {

@@ -30,6 +30,7 @@ export interface Step {
   idleTimeout?: string;
   continueOnError: boolean;
   dependsOn?: string[]; // as written; absent means every step above
+  isolate: boolean; // in its own git worktree, <step dir>/wt
   ancestors: Set<string>; // the steps it waits for, directly or through another
 }
 
@@ -55,7 +56,7 @@ export interface Values {
 
 const NAME = /^[a-z0-9_]+$/;
 const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
-const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error", "depends_on"];
+const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error", "depends_on", "isolate"];
 const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
 // Only `{{ inputs.… }}` and `{{ steps.… }}` are templates: Go's `{{ .Foo }}` or Jinja's `{{ x }}` stay as written.
 const TEMPLATE = /\{\{\s*((?:inputs|steps)\.[\w.-]+)\s*\}\}/g;
@@ -175,6 +176,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
   const timeoutMs = ms(timeout);
   if (idleTimeout) ms(idleTimeout);
   if (raw.continue_on_error !== undefined && typeof raw.continue_on_error !== "boolean") err("continue_on_error must be true or false");
+  if (raw.isolate !== undefined && raw.isolate !== "worktree") err("isolate must be worktree");
   let cond: Cond | undefined;
   const ifText = raw.if === undefined ? undefined : String(raw.if);
   if (ifText !== undefined) {
@@ -186,7 +188,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
     n, id, run: text("run"), agent: agent as AgentName | undefined, prompt, model: text("model"), cwd: text("cwd"),
     permission: permission as Tools, schema: isObject(schema) ? schema : undefined, verify: text("verify"),
     attempts: attempts as number, if: cond, timeout, timeoutMs, idleTimeout, continueOnError: raw.continue_on_error === true,
-    dependsOn: isIds ? deps : undefined, ancestors: new Set(),
+    dependsOn: isIds ? deps : undefined, ancestors: new Set(), isolate: raw.isolate === "worktree",
   };
 }
 
@@ -278,7 +280,8 @@ export function warnings(wf: Workflow): string[] {
   const out = wf.steps
     .filter((s) => s.agent && s.permission === "edit" && s.attempts > 1 && !s.verify)
     .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
-  const edits = wf.steps.filter((s) => !s.agent || s.permission === "edit");
+  // An isolated step edits its own checkout.
+  const edits = wf.steps.filter((s) => (!s.agent || s.permission === "edit") && !s.isolate);
   for (const [i, a] of edits.entries()) {
     for (const b of edits.slice(i + 1)) if (!b.ancestors.has(a.id)) out.push(`steps ${a.id} and ${b.id} run side by side in one checkout and both can edit it`);
   }
