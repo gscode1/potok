@@ -31,6 +31,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@gscode1/agent-adapters": "0.1.0",
     "ajv": "^8.20.0",
     "yaml": "^2.9.1"
   }

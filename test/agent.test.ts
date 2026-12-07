@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentEnv } from "../src/proc.ts";
+import { agentEnv } from "@gscode1/agent-adapters/proc";
+import { childEnv } from "../src/agent.ts";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 const fixture = (name: string) => new URL(`fixtures/${name}`, import.meta.url).pathname;
@@ -836,9 +837,9 @@ test("--schema: an opencode session that cannot be forked is schema_invalid", T,
   assert.equal(s.result().message, "the re-ask failed: Session not found");
 });
 
-test("agentEnv drops opencode's nesting markers and config overrides, keeps its login", () => {
+test("childEnv drops opencode's nesting markers and config overrides, keeps its login", () => {
   const dropped = ["OPENCODE", "OPENCODE_SESSION_ID", "OPENCODE_TERMINAL", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"];
   const kept = { OPENCODE_API_KEY: "k", OPENCODE_DISABLE_PROJECT_CONFIG: "1", DEEPSEEK_API_KEY: "k" };
-  const env = agentEnv({ ...Object.fromEntries(dropped.map((m) => [m, "x"])), ...kept });
+  const env = childEnv({ ...Object.fromEntries(dropped.map((m) => [m, "x"])), ...kept });
   assert.deepEqual(Object.keys(env).sort(), [...Object.keys(kept), "GIT_TERMINAL_PROMPT"].sort());
 });

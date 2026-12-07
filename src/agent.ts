@@ -5,9 +5,9 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, st
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { agentEnv, keepAwake, killTree } from "@gscode1/agent-adapters/proc";
 import { agents, NO_READ, type Adapter, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
 import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
-import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
   `usage: potok agent --agent ${Object.keys(agents).join("|")} --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]`;
@@ -171,6 +171,14 @@ function run(argv: string[], env: NodeJS.ProcessEnv, input: string, cwd: string,
   });
 }
 
+// opencode's config variables would add to or override potok's permissions for it. They are potok's policy, not
+// nesting markers, so the shared agentEnv keeps them (agent-adapters design §8 item 11).
+export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = agentEnv(base);
+  for (const k of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"]) delete env[k];
+  return env;
+}
+
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
@@ -223,7 +231,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const call = async (resume: boolean, tools: Tools, input: string) => {
       const from = fstatSync(out).size;
       const opts = { sessionId, resume, tools, model: o.model, schema: o.schema?.text, dir: o.dir };
-      const end = await run(adapter.argv(opts), { ...agentEnv(), ...adapter.env?.(opts) }, input, o.cwd, out, deadline, o.idleMs, signals);
+      const end = await run(adapter.argv(opts), { ...childEnv(), ...adapter.env?.(opts) }, input, o.cwd, out, deadline, o.idleMs, signals);
       const text = readFileSync(outFile).subarray(from).toString("utf8");
       let parsed: Parsed;
       try {
