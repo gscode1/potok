@@ -10,6 +10,7 @@ steps:
   - id: diff
     timeout: 2m
     run: |
+      set -e
       gh pr diff "$POTOK_INPUT_PR" > "$POTOK_STEP_DIR/diff.patch"
       gh pr diff "$POTOK_INPUT_PR" --name-only > "$POTOK_STEP_DIR/files.txt"
 
@@ -32,7 +33,7 @@ steps:
             required: [file, severity, message]
             properties:
               file: { type: string }
-              line: { type: integer }
+              line: { type: integer, minimum: 1, maximum: 1000000 }
               severity: { enum: [high, medium, low] }
               message: { type: string }
 
@@ -46,17 +47,18 @@ steps:
       Return JSON: {"findings": [{"file", "line", "severity": "high|medium|low", "message"}]}.
     output_schema: *findings
 
-  # Keeps findings on files in the diff, drops the messages, caps the list at 30.
+  # Keeps findings on plain paths in the diff, drops the messages, caps the list at 30.
   # The full findings stay in the run folder for `potok show`.
   - id: merge
     timeout: 1m
     run: |
       jq -n --rawfile f "$POTOK_STEP_DIFF_DIR/files.txt" \
         --slurpfile s "$POTOK_STEP_REVIEW_SECURITY_OUTPUT" --slurpfile c "$POTOK_STEP_REVIEW_CORRECTNESS_OUTPUT" '
-        ($f | split("\n")) as $files
+        ($f | split("\n") | map(select(length > 0))) as $files
         | [($s[0].findings[] | . + {area: "security"}), ($c[0].findings[] | . + {area: "correctness"})]
-        | map(select(.file | IN($files[])) | {file, line, severity, area}) | .[:30]
-        | {findings: ., count: length}' > "$POTOK_OUTPUT"
+        | map(select(.file | test("^[A-Za-z0-9._/-]+$") and IN($files[]))
+              | {file, line: (if (.line | type) == "number" and .line >= 1 and .line <= 1000000 then .line else null end), severity, area})
+        | .[:30] | {findings: ., count: length}' > "$POTOK_OUTPUT"
     output_schema:
       type: object
       required: [findings, count]
@@ -67,6 +69,7 @@ steps:
     if: steps.merge.output.count != 0
     timeout: 2m
     run: |
+      set -e
       {
         echo "### Automated review: $(jq .count "$POTOK_STEP_MERGE_OUTPUT") findings"
         jq -r '.findings[] | "- \(.severity) \(.area): `\(.file):\(.line // "?")`"' "$POTOK_STEP_MERGE_OUTPUT"
