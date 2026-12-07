@@ -144,6 +144,30 @@ steps:
   assert.equal(validate("name: s\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    run: echo\n  - id: c\n    run: echo\n"), "potok: s valid · 3 steps · worst case 1h30m\n");
 });
 
+test("isolate: worktree on shell and agent steps; no overlap warning when either side is isolated", T, () => {
+  const wf = loadWorkflow(write(`
+name: iso
+steps:
+  - id: a
+    depends_on: []
+    isolate: worktree
+    run: echo
+  - id: b
+    depends_on: []
+    isolate: worktree
+    agent: claude
+    prompt: x
+  - id: c
+    depends_on: []
+    run: echo
+`));
+  assert.deepEqual(wf.steps.map((s) => s.isolate), [true, true, false]);
+  assert.equal(potok(["validate", wf.file], { home: tempDir() }).stdout, "potok: iso valid · 3 steps · worst case 45m\n");
+  for (const v of ["true", "copy", "''"]) {
+    assert.deepEqual(errors(`name: x\nsteps:\n  - id: a\n    isolate: ${v}\n    run: echo\n`), ["step a: isolate must be worktree"]);
+  }
+});
+
 test("lists every problem", T, () => {
   const e = errors(`
 name: Bad-Name
