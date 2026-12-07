@@ -135,8 +135,8 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 | `agent` + `prompt` or `prompt_file` | Runs `potok agent`. Only prompts are templated; paths are relative to the workflow file |
 | `model`, `cwd`, `permission` | Passed to `potok agent`; `cwd` is relative to the repo root, which is the default |
 | `output_schema` | JSON Schema for the output. Agent steps pass it to `potok agent`; a shell step's output is checked against it after the run (`schema_invalid`, no re-ask) |
-| `verify` | Agent steps: a shell check run after each attempt, in the step's `cwd`, with the step's `timeout`. A non-zero exit is a failed attempt |
-| `attempts` | Total runs of the step, default 1. Each attempt is a fresh session with its own `attempt-<n>/` folder. From attempt 2 the prompt ends with a fixed section "Previous attempt failed" holding the error and the last 4 KB of verify output. Use more than 1 on editing steps only with `verify`, and never on steps that post or publish |
+| `verify` | Agent steps: a shell check run after each attempt, in the step's `cwd`, with the step's `timeout`, after an attempt whose agent call succeeded. A non-zero exit or a timeout is a failed attempt (`verify_failed`) |
+| `attempts` | Total runs of the step, default 1. Each attempt is a fresh session with its own `attempt-<n>/` folder. From attempt 2 the prompt ends with a fixed section "Previous attempt failed" holding the error and the last 4 KB of verify output. No further attempt after `killed`, `spawn_error` or `internal`. Use more than 1 on editing steps only with `verify`, and never on steps that post or publish |
 | `if` | One comparison, `<ref> == <value>` or `!=`. `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>` for a step above. Compared as text; JSON values as their JSON text (`true`, `3`). One pair of quotes around the value is dropped, so `== ""` compares with empty text |
 | `timeout` | Per attempt, like `20m`; default 30m |
 | `idle_timeout` | Agent steps only; default off |
@@ -214,11 +214,13 @@ A failed run is understood from its summary line, on the phone or in an agent's 
   events.jsonl            # the only record; status is derived from it
   steps/<nn>-<id>/        # 01-test, 02-fix: file order
     cmd | prompt.md       # what ran, after templating
+    schema.json           # an agent step's output_schema, for potok agent --schema
     output.json           # the step's output
     attempt-<n>/
       out.jsonl | out.log # agent event stream, or shell stdout and stderr
       result.json         # status, error kind, duration, tokens, cost
       verify.log          # verify output
+      prompt.md, output.json  # agent attempts: potok agent's --dir; a shell step's $POTOK_OUTPUT
 ```
 
 The workflow's `lock` sits one level up, in `<name>/`.
@@ -231,6 +233,7 @@ Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
 | --- | --- |
 | `run_start` | `workflow`, `file`, `inputs`, `repo`, `cwd`, `head`, `pid`, `pid_start`, `potok_version` |
 | `step_start` | `step`, `attempt`, `pid`, `pid_start` |
+| `verify_start` | `step`, `attempt`, `pid`, `pid_start` |
 | `verify` | `step`, `attempt`, `exit`, `ms` |
 | `reask` | `step`, `attempt`, `ok` |
 | `step_end` | `step`, `attempt`, `status`, `error`, `message`, `ms`, `tokens`, `cost`; one per attempt, the last decides; a skipped step has attempt 0 |
@@ -254,7 +257,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 | --- | --- | --- |
 | `potok list` | Workflows in `.potok/` with their description and last run status | 0 |
 | `potok validate <file>` | Errors, warnings, and the worst-case duration (timeouts × attempts, verify included) | 0 valid, 2 invalid |
-| `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps and rendered prompts; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
+| `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps and rendered prompts, with values of earlier steps shown as `<steps.x.output>`, and touches no state; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
 | `potok log [name] [--failed]` | Run history, newest first: run id, status, duration, cost, failed step. Same shape as `pi-tick log` | 0 |
 | `potok show <run-id> [--step <id>] [--json]` | Run status (including `running` and `lost`), step table with attempts, duration, tokens and cost, then the failed step's error and output tail; `--step` renders that step's transcript as text | 0 |
 | `potok agent ...` | One agent call (Layer 1) | 0, 1, 2 |

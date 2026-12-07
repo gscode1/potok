@@ -114,7 +114,7 @@ steps:
   assert.match(r.stdout.trim().split("\n").at(-1)!, /^potok: fail failed at bad \(schema_invalid\) after \d+s: \$POTOK_OUTPUT is not JSON: .* · run /);
   const [run] = runDirs(s.home);
   assert.deepEqual(readdirSync(join(run!, "steps")), ["01-flaky", "02-bad"]);
-  assert.deepEqual(readdirSync(join(run!, "steps/01-flaky")).sort(), ["attempt-1", "attempt-2", "output.json"]);
+  assert.deepEqual(readdirSync(join(run!, "steps/01-flaky")).sort(), ["attempt-1", "attempt-2", "cmd", "output.json"]);
   const last = events(run!).filter((e) => e.type === "step_end").at(-1)!;
   assert.deepEqual([last.step, last.status, last.message], ["never", "skipped", "after bad failed"]);
 });
