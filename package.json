@@ -1,0 +1,31 @@
+{
+  "name": "@gscode1/potok",
+  "version": "0.0.0",
+  "description": "Agent-agnostic workflow runner",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "potok": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gscode1/potok.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc && node --test --test-timeout=30000 'test/**/*.test.ts'"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
+  }
+}

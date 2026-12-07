@@ -4,7 +4,7 @@
 
 potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo) of *steps*, each a shell command or an *agent call*. Steps run one after another; parallel steps (`depends_on`) come in v1.1. Two layers: `potok agent` runs one headless coding-agent call (claude, pi; codex, agy and opencode later) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
 
-Status: designed, not built yet. `docs/design.md` is the one design page; read it first. This repo file is canonical; the original Claude Doc is no longer updated. Use its terms in code (workflow, step, run, attempt, verify, agent call, run folder, events, summary line, adapter). Do not invent synonyms.
+Status: designed, not built yet. `docs/design.md` is the one design page; read it first. This repo file is canonical; the original Claude Doc is no longer updated. Use the design page's terms in code (workflow, step, run, attempt, verify, agent call, run folder, events, summary line, adapter). Do not invent synonyms.
 
 `docs/review/` holds drafts from the design review (example workflows, a SKILL.md draft, a module plan). They predate the rename from `wf` and are reference material, not the spec.
 
