@@ -740,7 +740,7 @@ test("opencode: last message on stdout, its session id, tokens and cost; permiss
   assert.equal(res.session_id, ocSession(ocOk));
   assert.deepEqual(res.tokens, { input: 3712 + 6016, output: 3 });
   assert.ok(res.cost && res.cost > 0);
-  assert.deepEqual(t.argv(), ["run", "--standalone", "--auto", "--archived", "--format", "json", "-m", "deepseek/deepseek-flash"]);
+  assert.deepEqual(t.argv(), ["run", "--standalone", "--format", "json", "--auto", "--archived", "-m", "deepseek/deepseek-flash"]);
   assert.equal(t.stdin(), " /say done"); // a leading slash would run an opencode command
   const env = ocEnvOf(file);
   // Inherited overrides are gone; potok's own config folder and permissions are set.
@@ -762,7 +762,7 @@ test("opencode --permission read: an allowlist of the file-reading tools, repo c
   assert.equal(env.OPENCODE_CONFIG_PROJECT_DISABLE, "1");
 });
 
-test("opencode: a bad model is agent_error; a stream cut after a tool step or a length stop fails, naming the reason", T, async () => {
+test("opencode: a bad model is agent_error; a stream cut after a tool step fails without a final event; a length stop names the reason", T, async () => {
   const s = setup({ FAKE_STREAM: fixture("opencode-bad-model.jsonl"), FAKE_EXIT: "1" }, "opencode");
   assert.equal((await s.run()).code, 1);
   assert.equal(s.result().error, "agent_error");
@@ -770,7 +770,7 @@ test("opencode: a bad model is agent_error; a stream cut after a tool step or a 
   const cut = setup({ FAKE_STREAM: streamFile(ocLines(ocTool).slice(0, 3)) }, "opencode");
   assert.equal((await cut.run()).code, 1);
   assert.equal(cut.result().error, "agent_error");
-  assert.equal(cut.result().message, "the turn ended with reason tool-calls");
+  assert.match(cut.result().message, /opencode ended without a final event \(exit 0\)/);
   const length = streamFile(ocLines(ocOk).map((l) => l.replace('"reason":"stop"', '"reason":"length"')));
   const l = setup({ FAKE_STREAM: length }, "opencode");
   assert.equal((await l.run()).code, 1);

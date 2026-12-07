@@ -1,7 +1,7 @@
 // The output check of `--schema` (design.md, Layer 1: Output check and re-ask).
 import { readFileSync } from "node:fs";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
-import type { Parsed } from "./agents.ts";
+import type { Parsed } from "@gscode1/agent-adapters";
 
 export interface Schema {
   text: string; // compact, for agent flags and prompts
