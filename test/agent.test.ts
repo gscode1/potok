@@ -347,6 +347,14 @@ test("--schema: pi's answer parsed whole, or its last fenced block; the schema i
   assert.deepEqual(fenced.output(), { word: "kiwi", n: 4 });
 });
 
+test("--schema: a fence inside a JSON string does not end the block", T, async () => {
+  const s = setup({ FAKE_STREAM: piAnswer('Here:\n```json\n{"word":"use ```ts fences```","n":1}\n```\n') }, "pi");
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.output(), { word: "use ```ts fences```", n: 1 });
+  assert.equal(s.calls(), 1);
+});
+
 test("--schema: an invalid answer gets one tool-less re-ask in the same session", T, async () => {
   const s = setup({ FAKE_STREAMS: [okStream, reaskOkStream].join(",") });
   const r = await s.run("--schema", s.schemaFile);
