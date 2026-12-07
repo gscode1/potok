@@ -70,7 +70,7 @@ steps:
     output_schema: { type: objekt }
 `);
   for (const want of [
-    /^unknown field "extra"$/, /^name is required/, /^input x: give either a default/,
+    /^unknown field "extra"$/, /^name is required/, /^input x: give either { default/,
     /^step a: model is for agent steps only$/, /^step a: unknown field "iff"$/, /^step a: id is used twice$/,
     /^step a: agent must be one of: claude, pi$/, /^step a: give either prompt or prompt_file$/,
     /^step a: attempts must be/, /^step a: bad duration: 5 minutes/, /^step c: give either run or agent$/, /^step d: output_schema: schema is invalid/,

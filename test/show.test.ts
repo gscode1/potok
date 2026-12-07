@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { agents, events } from "../src/agents.ts";
+import { cli, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
+
+const T = { timeout: 30_000 };
+
+function setup() {
+  const repo = gitRepo();
+  const home = tempDir("potok-home-");
+  mkdirSync(join(repo, ".potok"));
+  writeFileSync(join(repo, ".potok/demo.yaml"), `
+name: demo
+description: Says hello, then asks claude.
+steps:
+  - id: a
+    run: echo hello
+  - id: b
+    agent: claude
+    prompt: hi
+    verify: |
+      echo "2 tests still fail"; exit 1
+`);
+  writeFileSync(join(repo, ".potok/broken.yaml"), "name: Broken\nsteps: []\n");
+  const env = { POTOK_CLAUDE_BIN: fixture("fake-agent.mjs"), FAKE_STREAM: fixture("claude-ok.jsonl") };
+  const p = (...args: string[]) => potok(args, { home: s.home, cwd: s.repo, env });
+  const s = { repo, home, env, p };
+  return s;
+}
+
+test("list, log and show a failed run", T, () => {
+  const s = setup();
+  assert.match(s.p("list").stdout, /^\.potok\/broken\.yaml {2}invalid: name is required.*\ndemo {2}\.potok\/demo\.yaml {2}never run {2}Says hello, then asks claude\.\n$/);
+  assert.equal(s.p("run", ".potok/demo.yaml").status, 1);
+  const log = s.p("log");
+  const id = log.stdout.split(" ")[0]!;
+  assert.match(log.stdout, new RegExp(`^${id} {2}demo {2}failed {2}\\d+s {2}\\$0\\.00 {2}at b \\(verify_failed\\)\\n$`));
+  assert.match(s.p("list").stdout, new RegExp(`demo {2}\\.potok/demo\\.yaml {2}failed ${id} {2}Says`));
+  const show = s.p("show", id);
+  assert.equal(show.status, 0);
+  assert.match(show.stdout, /^potok: demo failed at b \(verify_failed\) after \d+s: verify exit 1: 2 tests still fail · run /);
+  assert.match(show.stdout, /\n {2}a {16}ok {7}\d+s\n {2}b {16}failed {3}\d+s · 37974 tokens · \$0\.00 · verify_failed\n/);
+  assert.match(show.stdout, /\nb: verify_failed: verify exit 1: 2 tests still fail\n→ Bash echo hi\ndone\n--- verify\n2 tests still fail\n\nfiles: /);
+  assert.equal(s.p("show", id, "--step", "a").stdout, "--- attempt-1\nhello\n");
+  const j = JSON.parse(s.p("show", id, "--json").stdout) as { status: string; failed_step: string; steps: { step: string; status: string; agent?: string }[] };
+  assert.deepEqual([j.status, j.failed_step, j.steps.map((x) => [x.step, x.status, x.agent])], ["failed", "b", [["a", "ok", undefined], ["b", "failed", "claude"]]]);
+  assert.equal(s.p("show", "20000101-000000-beef").status, 2);
+  assert.equal(s.p("log", "nope").stdout, "");
+});
+
+test("show: running, then lost when the runner is gone", T, async () => {
+  const s = setup();
+  writeFileSync(join(s.repo, ".potok/hang.yaml"), "name: hang\nsteps:\n  - id: a\n    run: sleep 31337\n");
+  const child = spawn(process.execPath, [cli, "run", ".potok/hang.yaml"], { cwd: s.repo, env: testEnv(s.home) });
+  let id = "";
+  child.stdout.on("data", (d: Buffer) => (id ||= /run (\S+)/.exec(String(d))?.[1] ?? ""));
+  await waitFor("the run id", () => id !== "");
+  await waitFor("step a to start", () => JSON.parse(s.p("show", id, "--json").stdout).steps.length > 0);
+  const running = JSON.parse(s.p("show", id, "--json").stdout) as { status: string; steps: { status: string }[] };
+  assert.deepEqual([running.status, running.steps[0]!.status], ["running", "running"]);
+  child.kill("SIGKILL");
+  await new Promise((r) => child.on("close", r));
+  assert.equal(JSON.parse(s.p("show", id, "--json").stdout).status, "lost");
+  assert.match(s.p("log", "hang").stdout, /^\S+ {2}hang {2}lost/);
+  // The next run takes over the lock and kills the lost run's sleep.
+  writeFileSync(join(s.repo, ".potok/hang.yaml"), "name: hang\nsteps:\n  - id: a\n    run: \"true\"\n");
+  assert.equal(s.p("run", ".potok/hang.yaml").status, 0);
+});
+
+test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {
+  const lines = (agent: "claude" | "pi", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
+  assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
+  assert.deepEqual(lines("claude", "claude-bad-model.jsonl").at(-1)?.startsWith("✗ success: "), true);
+  assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
+  assert.match(lines("pi", "pi-model-error.jsonl").at(-1)!, /^✗ /);
+  assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);
+});
+
+test("show finds a run by id alone, from outside the repo", T, () => {
+  const s = setup();
+  s.p("run", ".potok/demo.yaml");
+  const id = s.p("log").stdout.split(" ")[0]!;
+  const r = potok(["show", id], { home: s.home, cwd: tempDir() });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(readdirSync(join(s.home, ".local/state/potok")).length === 1);
+});
+
+test("show escapes control characters from agents and repos", T, () => {
+  const s = setup();
+  writeFileSync(join(s.repo, ".potok/esc.yaml"), "name: esc\nsteps:\n  - id: a\n    run: |\n      printf 'red \\033[31mX\\033]0;title\\007 tab\\tend\\n'; exit 1\n");
+  const run = s.p("run", ".potok/esc.yaml");
+  assert.ok(!run.stdout.includes("\x1b"), "the summary line is escaped too");
+  const id = s.p("log", "esc").stdout.split(" ")[0]!;
+  const step = s.p("show", id, "--step", "a").stdout;
+  assert.equal(step, "--- attempt-1\nred \\x1b[31mX\\x1b]0;title\\x07 tab\tend\n");
+  const show = s.p("show", id).stdout;
+  assert.ok(!show.includes("\x1b"), show);
+  assert.match(show, /exit 1: red \\x1b\[31mX/);
+  assert.ok(JSON.parse(s.p("show", id, "--json").stdout).steps[0].message.includes("\x1b"));
+});

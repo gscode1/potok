@@ -1,12 +1,13 @@
 // `potok run`: the steps of one workflow in file order (design.md, Layer 2 and Reliability).
 import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
-import { appendEvent, findRepo, isSurely, processStart, readEvents, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
+import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
+import { safe } from "./show.ts";
 import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
 export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run]";
@@ -59,23 +60,8 @@ function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile:
   });
 }
 
-function tail(file: string, bytes: number): string {
-  try {
-    return readFileSync(file, "utf8").slice(-bytes).trim();
-  } catch {
-    return "";
-  }
-}
-
+const tail = (file: string, bytes: number) => (existsSync(file) ? readFileSync(file, "utf8").slice(-bytes).trim() : "");
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
-
-function readJson(file: string): unknown {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
 
 // A lost run's step may still be running: kill it, if its pid is surely still that process.
 async function killLost(runDir: string): Promise<void> {
@@ -156,7 +142,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const status = error ? "failed" : failures.length ? "ok_with_errors" : "ok";
     const where = at ? ` at ${at.step.id} (${error})${at.step.attempts > 1 ? ` attempt ${at.attempt}/${at.step.attempts}` : ""}` : ` (${error})`;
     const summary = error
-      ? `potok: ${wf.name} failed${where} after ${human(ms)}: ${message.split("\n")[0]!.slice(0, 300)} · run ${id}`
+      ? `potok: ${wf.name} failed${where} after ${human(ms)}: ${safe(message.split("\n")[0]!.slice(0, 300))} · run ${id}`
       : `potok: ${wf.name} ${status} in ${human(ms)} · ${counts.ran} ran, ${counts.skipped} skipped${failures.length ? `, failed: ${failures.join(", ")}` : ""}${counts.cost ? ` · $${counts.cost.toFixed(2)}` : ""} · run ${id}`;
     emit({ type: "run_end", status, error, summary });
     console.log(summary);
@@ -232,7 +218,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     ];
     const started = (event: string) => (pid: number) => {
       current = { step, attempt, pid };
-      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid) });
+      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent } : {}) });
     };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
     const end = await spawnStep(argv, cwd, stepEnv(dir, {}), "/dev/null", step.timeoutMs + 60_000, started("step_start"));
@@ -250,8 +236,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const v = await spawnStep(["/bin/sh", "-c", step.verify], cwd, stepEnv(dir, {}), log, step.timeoutMs, started("verify_start"));
     if (ended) return done;
     emit({ type: "verify", step: step.id, attempt, exit: v.code, ms: Date.now() - t });
-    if (v.spawnError) return { ...o, error: "verify_failed", message: v.spawnError };
-    if (v.timedOut) return { ...o, error: "verify_failed", message: `verify did not end within ${step.timeout}` };
+    if (v.spawnError || v.timedOut) return { ...o, error: "verify_failed", message: v.spawnError ?? `verify did not end within ${step.timeout}` };
     if (v.code !== 0) return { ...o, error: "verify_failed", message: `verify ${v.signal ? `signal ${v.signal}` : `exit ${v.code}`}${lastLine(log) ? `: ${lastLine(log)}` : ""}` };
     return done;
   };

@@ -35,6 +35,7 @@ interface Adapter {
   // The prompt goes on stdin, so `ps` does not show it to other users.
   stdin(prompt: string, schema?: string): string;
   parse(out: string): Parsed;
+  render(e: Json): string[]; // one event as transcript lines, text and tool calls (`potok show --step`)
 }
 
 // from pi-projects src/agents.ts: a leading `@` or `/` makes the CLI read the
@@ -43,10 +44,10 @@ function protect(prompt: string): string {
   return /^[-@/]/.test(prompt) ? ` ${prompt}` : prompt;
 }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
 // from pi-projects src/agents.ts
-function events(out: string): Json[] {
+export function events(out: string): Json[] {
   const list: Json[] = [];
   for (const line of out.split("\n")) {
     if (!line.startsWith("{")) continue;
@@ -58,6 +59,13 @@ function events(out: string): Json[] {
   }
   return list;
 }
+
+// from pi-projects src/view.ts: a tool call as its name and first text argument (command, path, pattern).
+const tool = (name: unknown, args: unknown) => {
+  const first = Object.values((args ?? {}) as Json).find((v) => typeof v === "string") ?? "";
+  return `→ ${String(name)} ${String(first).replace(/\s+/g, " ").slice(0, 160)}`;
+};
+const textsOf = (content: unknown) => ((Array.isArray(content) ? content : []) as Json[]).filter((c) => c.type === "text" && c.text).map((c) => String(c.text));
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
@@ -123,6 +131,11 @@ export const agents = {
         usage: results.length ? usage : null, completed: results.length > 0,
       };
     },
+    render: (e) => {
+      const content = ((e.type === "assistant" && (e.message as Json | undefined)?.content) || []) as Json[];
+      const lines = content.flatMap((c) => (c.type === "tool_use" ? [tool(c.name, c.input)] : textsOf([c])));
+      return e.type === "result" && e.is_error ? [...lines, `✗ ${String(e.subtype)}: ${String(e.result ?? "")}`] : lines;
+    },
   },
   pi: {
     // pi creates the session with this id if it is missing, per cwd. It reads a piped stdin as the prompt.
@@ -158,6 +171,12 @@ export const agents = {
       // pi only warns on stderr when --session-id finds no session, then starts a new one.
       const newSession = out.includes("No project session found with id");
       return { final, answer: final, error, newSession, usage, completed };
+    },
+    render: (e) => {
+      const m = (e.message ?? {}) as Json;
+      if (e.type === "tool_execution_start") return [tool(e.toolName, e.args)];
+      if (e.type !== "message_end" || m.role !== "assistant") return [];
+      return [...textsOf(m.content), ...(m.stopReason === "error" ? [`✗ ${String(m.errorMessage ?? "model error")}`] : [])];
     },
   },
 } satisfies Record<string, Adapter>;

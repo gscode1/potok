@@ -1,7 +1,7 @@
 // Run state outside the repo: folders, events and the workflow lock (design.md, Run state, Reliability).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -14,21 +14,17 @@ export interface Repo {
 }
 
 export function findRepo(cwd: string): Repo {
-  const git = (...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   let root: string;
   let common: string;
   try {
-    [root, common] = git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").split("\n") as [string, string];
+    const out = execFileSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    [root, common] = out.trim().split("\n") as [string, string];
   } catch {
     throw new Error(`${cwd} is not in a git repository`);
   }
   const main = basename(common) === ".git" ? dirname(common) : common;
-  let head: string | null = null;
-  try {
-    head = git("rev-parse", "--verify", "-q", "HEAD");
-  } catch {
-    // a repository without commits
-  }
+  // null in a repository without commits
+  const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd, encoding: "utf8" }).stdout.trim() || null;
   return { root, key: `${basename(main)}-${createHash("sha256").update(main).digest("hex").slice(0, 6)}`, head };
 }
 
@@ -43,12 +39,7 @@ export function appendEvent(file: string, e: Event): void {
 }
 
 export function readEvents(file: string): Event[] {
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return [];
-  }
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
   return text.split("\n").flatMap((l) => {
     try {
       return [JSON.parse(l) as Event];
@@ -96,13 +87,15 @@ export interface Lock {
   run_id: string;
 }
 
-function readLock(file: string): Lock | null {
+export function readJson(file: string): unknown {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Lock;
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return null;
+    return undefined;
   }
 }
+
+const readLock = (file: string) => (readJson(file) as Lock | undefined) ?? null;
 
 // from pi-projects src/home.ts: the file appears whole or not at all, and only once.
 function writeOnce(file: string, value: unknown): boolean {
