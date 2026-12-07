@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
-import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
+import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, session, stateRoot, takeLock, type Event } from "./state.ts";
 import { cost } from "./show.ts";
 import { holds, human, Invalid, loadWorkflow, PARALLEL, render, resolveInputs, safe, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
@@ -96,7 +96,7 @@ const git = (args: string[]) => new Promise<void>((done, fail) =>
 // the agent's pid has ended by the time verify starts, and isSurely rules it out.
 async function killLost(runDir: string): Promise<void> {
   const events = readEvents(join(runDir, "events.jsonl"));
-  if (events.some((e) => e.type === "run_end")) return;
+  if (events.slice(session(events)).some((e) => e.type === "run_end")) return;
   const ended = new Set(events.filter((e) => e.type === "step_end").map((e) => `${e.step}/${e.attempt}`));
   const open = events.filter((e) => (e.type === "step_start" || e.type === "verify_start") && !ended.has(`${e.step}/${e.attempt}`));
   await Promise.all(open.map((e) => (isSurely(e.pid, e.pid_start) ? killTree(e.pid) : undefined)));

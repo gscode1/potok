@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { agents, events, type AgentName } from "./agents.ts";
-import { findRepo, isSameProcess, readEvents, stateRoot } from "./state.ts";
+import { findRepo, isSameProcess, readEvents, session, stateRoot } from "./state.ts";
 import { human, loadWorkflow, safe } from "./workflow.ts";
 
 interface StepView {
@@ -24,11 +24,13 @@ const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
 const ls = (dir: string, files = false) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => files || d.isDirectory()).map((d) => d.name) : []);
 const runsOf = (wfDir: string) => ls(wfDir).filter((f) => RUN_ID.test(f)).sort().reverse();
 
-// Status comes from events alone: no run_end and a dead runner is a lost run.
+// Status comes from events alone: no run_end and a dead runner is a lost run. A resume starts
+// a new session, so only a run_end after the last run_resume counts, and its runner's pid.
 export function readRun(dir: string) {
   const ev = readEvents(join(dir, "events.jsonl"));
   const start = ev.find((e) => e.type === "run_start") ?? { type: "run_start" };
-  const end = ev.find((e) => e.type === "run_end");
+  const runner = ev[session(ev)] ?? start;
+  const end = ev.slice(session(ev)).findLast((e) => e.type === "run_end");
   const steps = new Map<string, StepView>();
   for (const e of ev) {
     if (e.type !== "step_start" && e.type !== "step_end") continue;
@@ -41,8 +43,9 @@ export function readRun(dir: string) {
     steps.set(s.step, s);
   }
   const failed = [...steps.values()].filter((s) => s.status === "failed").at(-1);
-  const status = end ? String(end.status) : isSameProcess(Number(start.pid), start.pid_start as string | null) ? "running" : "lost";
+  const status = end ? String(end.status) : isSameProcess(Number(runner.pid), runner.pid_start as string | null) ? "running" : "lost";
   // A lost run ended, as far as anyone knows, at its last event; so did its unfinished step.
+  // The duration spans the whole run, from run_start, the time between a failure and its resume included.
   const last = status === "lost" ? ev.at(-1) : end;
   if (status === "lost") for (const s of steps.values()) if (s.status === "running") s.status = "lost";
   return {
@@ -56,7 +59,7 @@ const say = (text: string) => console.log(safe(text));
 // Under half a cent rounds to $0.00, which reads as free.
 export const cost = (c: number) => (!c ? "" : c < 0.005 ? "<$0.01" : `$${c.toFixed(2)}`);
 
-function findRun(id: string): string | undefined {
+export function findRun(id: string): string | undefined {
   if (!RUN_ID.test(id)) return undefined;
   for (const key of ls(stateRoot())) for (const wf of ls(join(stateRoot(), key))) if (existsSync(join(stateRoot(), key, wf, id))) return join(stateRoot(), key, wf, id);
   return undefined;
