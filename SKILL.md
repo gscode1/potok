@@ -112,7 +112,7 @@ An agent step's output is its validated JSON, or without a schema its final mess
 
 - `attempts` above 1 on an editing agent step only with a `verify` that proves the edit worked, such as the test command. Without it, edits repeat unchecked (`validate` warns).
 - **Never give `attempts` above 1 to a step that posts, comments, publishes, pushes or sends.** A retry would do it twice. Keep such steps small and last.
-- Prefer `permission: read` for review and analysis agents.
+- Prefer `permission: read` for review and analysis agents. A `verify` on a `permission: read` step is almost always a mistake: the agent cannot make the edit the check expects.
 - Prefer a shell step with `jq` over an agent step for merging or formatting JSON.
 
 ### Untrusted input
@@ -135,6 +135,8 @@ potok show <run-id> --json                        # repeat, a minute apart, unti
 ```
 
 `--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step whose status is `lost`). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
+
+A headless agent needs permission to run `potok` and to wait between checks, for claude: `--allowedTools "Bash(potok:*)" "Bash(sleep:*)"`.
 
 ## Diagnosing a failed run
 
