@@ -1,6 +1,6 @@
 // `potok run`: the steps of one workflow in file order (design.md, Layer 2 and Reliability).
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
@@ -60,7 +60,16 @@ function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile:
   });
 }
 
-const tail = (file: string, bytes: number) => (existsSync(file) ? readFileSync(file, "utf8").slice(-bytes).trim() : "");
+// Only the last bytes: a step's log can be larger than memory, or than a string can hold.
+function tail(file: string, bytes: number): string {
+  if (!existsSync(file)) return "";
+  const fd = openSync(file, "r");
+  const size = fstatSync(fd).size;
+  const buf = Buffer.alloc(Math.min(bytes, size));
+  readSync(fd, buf, 0, buf.length, size - buf.length);
+  closeSync(fd);
+  return buf.toString("utf8").trim();
+}
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
 
 // A lost run's step may still be running: kill it, if its pid is surely still that process.

@@ -197,6 +197,14 @@ test("an internal error ends the current step and names it in the summary", T, (
   ]);
 });
 
+test("a log larger than a string can hold still gives its last line", T, () => {
+  // A sparse 600 MB out.log: reading it whole would fail with ERR_STRING_TOO_LONG.
+  const s = setup(`name: big\nsteps:\n  - id: a\n    run: |\n      "$NODE" -e 'require("fs").truncateSync(process.argv[1], 6e8)' "$POTOK_STEP_DIR/attempt-1/out.log"\n      echo; echo boom; exit 3\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: { NODE: process.execPath } });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout.trim().split("\n").at(-1)!, /failed at a \(exit_code\) after \d+s: exit 3: boom · run /);
+});
+
 test("a lost run: no run_end, and the next run kills its surviving step", T, async () => {
   const s = setup(`
 name: lost
