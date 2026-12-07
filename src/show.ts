@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { agents, events, type AgentName } from "./agents.ts";
 import { findRepo, isSameProcess, readEvents, stateRoot } from "./state.ts";
-import { human, loadWorkflow } from "./workflow.ts";
+import { human, loadWorkflow, safe } from "./workflow.ts";
 
 interface StepView {
   step: string;
@@ -47,9 +47,6 @@ export function readRun(dir: string) {
   };
 }
 
-// Transcripts, messages and outputs come from agents and untrusted repos: control
-// characters other than newline and tab would reach the terminal as escape sequences.
-export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 const say = (text: string) => console.log(safe(text));
 // Under half a cent rounds to $0.00, which reads as free.
 export const cost = (c: number) => (!c ? "" : c < 0.005 ? "<$0.01" : `$${c.toFixed(2)}`);
@@ -118,7 +115,8 @@ function show(id: string, step: string | undefined, json: boolean): number {
     return 0;
   }
   if (json) {
-    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    // JSON.stringify leaves U+007F to U+009F raw; they are terminal controls too.
+    process.stdout.write(`${JSON.stringify(r, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)}\n`);
     return 0;
   }
   say(r.summary ?? `potok: ${r.workflow} ${r.status} · run ${r.run_id} · ${human(r.ms)}${r.cost ? ` · ${cost(r.cost)}` : ""}`);

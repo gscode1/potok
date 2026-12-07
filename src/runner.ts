@@ -7,8 +7,8 @@ import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
 import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
-import { cost, safe } from "./show.ts";
-import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
+import { cost } from "./show.ts";
+import { holds, human, Invalid, loadWorkflow, render, resolveInputs, safe, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
 export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run] [--detach]";
 
@@ -118,7 +118,7 @@ export async function runCommand(args: string[]): Promise<number> {
     if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
   } catch (err) {
-    for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(`potok: ${l}`);
+    for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(safe(`potok: ${l}`));
     return 2;
   }
   const wfDir = join(stateRoot(), repo.key, wf.name);

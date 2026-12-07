@@ -103,6 +103,21 @@ test("show escapes control characters from agents and repos", T, () => {
   assert.ok(JSON.parse(s.p("show", id, "--json").stdout).steps[0].message.includes("\x1b"));
 });
 
+test("--json escapes C1 controls; validate and run escape the workflow file's text", T, () => {
+  const s = setup();
+  writeFileSync(join(s.repo, ".potok/c1.yaml"), "name: c1\nsteps:\n  - id: a\n    run: |\n      printf 'x\\302\\233y\\n'; exit 1\n");
+  s.p("run", ".potok/c1.yaml");
+  const json = s.p("show", s.p("log", "c1").stdout.split(" ")[0]!, "--json").stdout;
+  assert.ok(!/[\x7f-\x9f]/.test(json), json);
+  assert.equal(JSON.parse(json).steps[0].message, "exit 1: x\x9by");
+  writeFileSync(join(s.repo, ".potok/bad.yaml"), 'name: bad\n"\\e[31mX": 1\nsteps: [{ id: a, run: echo }]\n');
+  for (const args of [["validate"], ["run"]]) {
+    const r = s.p(...args, ".potok/bad.yaml");
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /unknown field "\\x1b\[31mX"/);
+  }
+});
+
 test("costs under half a cent do not show as $0.00", T, () => {
   assert.deepEqual([0, 0.001, 0.0049, 0.005, 0.42].map(cost), ["", "<$0.01", "<$0.01", "$0.01", "$0.42"]);
 });

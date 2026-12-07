@@ -265,6 +265,10 @@ export function warnings(wf: Workflow): string[] {
     .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
 }
 
+// Transcripts, messages, outputs and workflow files come from agents and untrusted repos:
+// control characters other than newline and tab would reach the terminal as escape sequences.
+export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
 export function human(ms: number): string {
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
@@ -283,7 +287,7 @@ export function validateCommand(args: string[]): number {
     wf = loadWorkflow(args[0]!);
   } catch (err) {
     const lines = err instanceof Invalid ? err.errors : [(err as Error).message];
-    for (const l of lines) console.error(`potok: ${args[0]}: ${l}`);
+    for (const l of lines) console.error(safe(`potok: ${args[0]}: ${l}`));
     return 2;
   }
   for (const w of warnings(wf)) console.log(`potok: warning: ${w}`);

@@ -266,7 +266,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 
 `--detach` validates the workflow, starts the runner in its own session with no output, and prints `potok: <name> started run <run-id>` once the run start event is written, or the busy line (exit 75). It passes the id to the runner with an internal `--run-id` flag. `--detach` exists for agents: their shell tools usually time out after a few minutes (Claude Code's Bash after at most 10), so an agent starts longer runs detached and checks `potok show <run-id> --json`.
 
-The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each adapter's table entry, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show` and the summary line print control characters other than newline and tab as `\xNN`; `--json` is escaped by JSON itself.
+The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each adapter's table entry, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show`, the summary line and `validate` and `run` errors print control characters other than newline and tab as `\xNN`; `--json` escapes them as `\uNNNN`, U+007F to U+009F included.
 
 From the phone: a sample `--on-complete` script ships with `potok` and sends the summary line with `ntfy-send`. For details, run `potok show` in a Rex pane.
 
