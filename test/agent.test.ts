@@ -597,7 +597,7 @@ test("--schema: the codex re-ask resumes the thread from the first stream, sandb
   const res = s.result();
   assert.deepEqual(res.reask, { ok: true });
   assert.equal(res.cost, null);
-  assert.deepEqual(res.tokens, { input: 2 * 13182, output: 2 * 5 });
+  assert.deepEqual(res.tokens, { input: 13182, output: 5 }); // a session total: the re-ask's, not the sum
   const thread = JSON.parse(codexLines()[0]!).thread_id;
   assert.equal(res.session_id, thread);
   const argv = s.argv(2);
@@ -606,6 +606,15 @@ test("--schema: the codex re-ask resumes the thread from the first stream, sandb
   assert.ok(has(argv, CODEX_READ));
   assert.ok(has(argv, ["--disable", "shell_tool", "--disable", "unified_exec"]));
   assert.ok(!argv.includes("--dangerously-bypass-approvals-and-sandbox"));
+});
+
+test("--schema: codex usage is a session total, so the re-ask's is the call's", T, async () => {
+  // As recorded by the agent-adapters smoke run on codex 0.174.0: the resume reported 28780 after 14381.
+  const reask = streamFile(readFileSync(codexAnswer('{"word":"fig","n":3}'), "utf8").trim().split("\n").map((l) =>
+    l.includes('"turn.completed"') ? JSON.stringify({ type: "turn.completed", usage: { input_tokens: 28780, cached_input_tokens: 0, output_tokens: 12 } }) : l));
+  const s = setup({ FAKE_STREAMS: [codexOk, reask].join(",") }, "codex");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 0);
+  assert.deepEqual(s.result().tokens, { input: 28780, output: 12 });
 });
 
 test("--schema: a codex thread that cannot be resumed is schema_invalid", T, async () => {

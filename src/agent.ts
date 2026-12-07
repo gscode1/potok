@@ -269,7 +269,8 @@ export async function agentCommand(args: string[]): Promise<number> {
       }
     }
     closeSync(out);
-    const used = (last === first ? [first] : [first, last]).map((c) => c.parsed.usage).filter((u): u is Usage => u !== null);
+    // codex reports a session total, so the re-ask's includes the first call's.
+    const used = (last === first || adapter.caps.usageScope === "session" ? [last.parsed.usage ?? first.parsed.usage] : [first.parsed.usage, last.parsed.usage]).filter((u): u is Usage => u !== null);
     const add = (a: number | null, b: number | null) => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
     const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: add(a.cost, u.cost) })) : null;
     writeJson(join(o.dir, "output.json"), error ? null : value);
