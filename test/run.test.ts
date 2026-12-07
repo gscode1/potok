@@ -635,7 +635,7 @@ test("a worktree that cannot be added fails the step as internal, without retry"
   assert.deepEqual(ends(run!), [["a", "failed", "internal", 1]]);
 });
 
-test("SIGTERM keeps every worktree", T, async () => {
+test("SIGTERM keeps every worktree; show names the killed step's", T, async () => {
   const s = isoSetup(`name: kill\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n  - id: b\n    isolate: worktree\n    run: ${JSON.stringify(HANG)}\n`);
   const r = start(s);
   const pid = await grandchild(s);
@@ -646,6 +646,9 @@ test("SIGTERM keeps every worktree", T, async () => {
   await waitFor("the grandchild to die", () => !alive(pid));
   const [run] = runDirs(s.home);
   assert.deepEqual(worktrees(s.repo), [s.repo, join(run!, "steps/01-a/wt"), join(run!, "steps/02-b/wt")]);
+  const show = potok(["show", run!.split("/").at(-1)!], { home: s.home }).stdout;
+  assert.match(show, new RegExp(`\\n  b +failed .*killed\\n    worktree kept: ${join(run!, "steps/02-b/wt")}\\n`));
+  assert.doesNotMatch(show, /01-a\/wt/);
 });
 
 test("a branch made in a worktree stays in the repo after the worktree is removed", T, () => {
