@@ -41,9 +41,12 @@ export function readRun(dir: string) {
   }
   const failed = [...steps.values()].filter((s) => s.status === "failed").at(-1);
   const status = end ? String(end.status) : isSameProcess(Number(start.pid), start.pid_start as string | null) ? "running" : "lost";
+  // A lost run ended, as far as anyone knows, at its last event; so did its unfinished step.
+  const last = status === "lost" ? ev.at(-1) : end;
+  if (status === "lost") for (const s of steps.values()) if (s.status === "running") s.status = "lost";
   return {
     run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), status, started: start.t ?? null,
-    ms: (end ? Date.parse(String(end.t)) : Date.now()) - Date.parse(String(start.t)), cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
+    ms: (last ? Date.parse(String(last.t)) : Date.now()) - Date.parse(String(start.t)) || 0, cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
     summary: end ? String(end.summary) : null, failed_step: failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
   };
 }

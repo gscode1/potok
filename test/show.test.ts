@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -81,6 +81,24 @@ test("stray files in the state folders are ignored", T, () => {
   const log = s.p("log");
   assert.deepEqual([log.status, log.stdout.split(" ")[0], log.stderr], [0, id, ""]);
   assert.equal(s.p("show", id).status, 0);
+});
+
+test("a lost run ends at its last event, its unfinished step shows lost; no run_start is no NaN", T, () => {
+  const home = tempDir("potok-home-");
+  const wf = join(home, ".local/state/potok/x-000000/w");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  const write = (id: string, ...ev: object[]) => {
+    mkdirSync(join(wf, id), { recursive: true });
+    writeFileSync(join(wf, id, "events.jsonl"), ev.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  };
+  write("20260101-000000-0001", { type: "run_start", t: "2026-01-01T00:00:00Z", workflow: "w", pid: dead, pid_start: null },
+    { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
+  write("20260101-000000-0002", { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
+  const lost = JSON.parse(potok(["show", "20260101-000000-0001", "--json"], { home }).stdout) as { status: string; ms: number; steps: { status: string }[] };
+  assert.deepEqual([lost.status, lost.ms, lost.steps[0]!.status], ["lost", 5000, "lost"]);
+  const bare = potok(["show", "20260101-000000-0002"], { home });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.ok(!bare.stdout.includes("NaN"), bare.stdout);
 });
 
 test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {

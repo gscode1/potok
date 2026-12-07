@@ -241,7 +241,7 @@ Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
 | `step_end` | `step`, `attempt`, `status`, `error`, `message`, `ms`, `tokens`, `cost`; one per attempt, the last decides; a skipped step has attempt 0 |
 | `run_end` | `status`, `error`, `summary` |
 
-Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error`, `killed`, `spawn_error`, `internal`. A run without `run_end` whose runner is gone shows as `lost`.
+Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error`, `killed`, `spawn_error`, `internal`. A run without `run_end` whose runner is gone shows as `lost`, and so does its unfinished step; its duration ends at its last event.
 
 ### Summary line
 
