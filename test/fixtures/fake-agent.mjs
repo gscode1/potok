@@ -1,15 +1,25 @@
 #!/usr/bin/env node
 // A stand-in for claude and pi, steered by FAKE_* variables (see test/agent.test.ts).
+// Call n (counted in FAKE_COUNT) plays the n-th of FAKE_STREAMS and writes FAKE_ARGV
+// and FAKE_STDIN with a ".n" suffix after the first call.
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
-if (env.FAKE_ARGV) writeFileSync(env.FAKE_ARGV, JSON.stringify(process.argv.slice(2)));
-if (env.FAKE_STDIN) writeFileSync(env.FAKE_STDIN, readFileSync(0));
-if (env.FAKE_STREAM) process.stdout.write(readFileSync(env.FAKE_STREAM, "utf8"));
+let n = 1;
+if (env.FAKE_COUNT) {
+  n = existsSync(env.FAKE_COUNT) ? Number(readFileSync(env.FAKE_COUNT, "utf8")) + 1 : 1;
+  writeFileSync(env.FAKE_COUNT, String(n));
+}
+const suffix = n > 1 ? `.${n}` : "";
+const stream = env.FAKE_STREAMS ? env.FAKE_STREAMS.split(",")[n - 1] : env.FAKE_STREAM;
+if (env.FAKE_ARGV) writeFileSync(env.FAKE_ARGV + suffix, JSON.stringify(process.argv.slice(2)));
+if (env.FAKE_STDIN) writeFileSync(env.FAKE_STDIN + suffix, readFileSync(0));
+if (stream) process.stdout.write(readFileSync(stream, "utf8"));
 if (env.FAKE_TEXT) process.stderr.write(`${env.FAKE_TEXT}\n`);
 if (env.FAKE_IGNORE_TERM) process.on("SIGTERM", () => {});
-if (env.FAKE_HANG) {
+// FAKE_HANG lists the calls that hang, e.g. "1" or "2".
+if (env.FAKE_HANG?.split(",").includes(String(n))) {
   // Like a Bash tool command: a grandchild in its own process group.
   const grandchild = spawn("sleep", ["31337"], { detached: true, stdio: "ignore" });
   writeFileSync(env.FAKE_PIDS, JSON.stringify({ agent: process.pid, grandchild: grandchild.pid }));
