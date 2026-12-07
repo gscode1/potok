@@ -71,6 +71,18 @@ test("show: running, then lost when the runner is gone", T, async () => {
   assert.equal(s.p("run", ".potok/hang.yaml").status, 0);
 });
 
+test("stray files in the state folders are ignored", T, () => {
+  const s = setup();
+  s.p("run", ".potok/demo.yaml");
+  const id = s.p("log").stdout.split(" ")[0]!;
+  const root = join(s.home, ".local/state/potok");
+  writeFileSync(join(root, ".DS_Store"), "");
+  writeFileSync(join(root, readdirSync(root).find((f) => f !== ".DS_Store")!, ".DS_Store"), "");
+  const log = s.p("log");
+  assert.deepEqual([log.status, log.stdout.split(" ")[0], log.stderr], [0, id, ""]);
+  assert.equal(s.p("show", id).status, 0);
+});
+
 test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {
   const lines = (agent: "claude" | "pi", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);

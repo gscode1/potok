@@ -19,7 +19,8 @@ interface StepView {
 }
 
 const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
-const ls = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
+// Folders only: a stray file such as .DS_Store is not a repo, workflow or run.
+const ls = (dir: string, files = false) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => files || d.isDirectory()).map((d) => d.name) : []);
 const runsOf = (wfDir: string) => ls(wfDir).filter((f) => RUN_ID.test(f)).sort().reverse();
 
 // Status comes from events alone: no run_end and a dead runner is a lost run.
@@ -85,7 +86,7 @@ export function showCommand(cmd: "list" | "log" | "show", args: string[]): numbe
       }
       return 0;
     }
-    for (const f of ls(join(repo.root, ".potok")).filter((f) => f.endsWith(".yaml")).sort()) {
+    for (const f of ls(join(repo.root, ".potok"), true).filter((f) => f.endsWith(".yaml")).sort()) {
       try {
         const wf = loadWorkflow(join(repo.root, ".potok", f));
         const last = runsOf(join(repoDir, wf.name))[0];
