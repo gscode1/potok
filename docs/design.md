@@ -245,7 +245,7 @@ Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_ti
 
 ### Summary line
 
-`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary.
+`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary. Costs under half a cent show as `<$0.01`, here and in `log` and `show`.
 
 ```
 potok: fix_tests ok in 4m12s · 1 ran, 2 skipped · $0.42 · run 20261207-030000-ab12
@@ -276,7 +276,7 @@ Agents and pi-tick start workflows the same way, through the `potok` CLI.
 
 ### From any coding agent
 
-A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support.
+A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `SKILL.md` and `examples/` sit at the package root, so the installed package folder is the skill folder (for Claude Code, a link to it in `~/.claude/skills/potok`).
 
 - **"Create a workflow that …":** write `.potok/<name>.yaml` with a `description`, run `potok validate` and `potok run --dry-run`, then one real run.
 - **"Run the fix_tests workflow" (now or from time to time):** `potok list` to find it, `potok run .potok/<name>.yaml --detach`, then `potok show <run-id> --json` until it ends, and reply with the summary line. On `busy`, report the run already in progress.
@@ -288,12 +288,12 @@ The SKILL also carries the example workflows and the YAML trap (`run: |`).
 ```
 pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_tests.yaml" \
   --cwd ~/code/myapp --isolate worktree --base main --kind daily --time 03:00 \
-  --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
+  --setup 'npm ci' --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
 ```
 
 - pi-tick does the schedule, `--when` guard, worktree and `--on-complete`, and keeps `potok`'s last line as the run summary and its exit code as success.
 - pi-tick never retries a command job once it has started, so `potok` owns attempts.
-- The workflow file must be committed on `--base`, because the worktree is a fresh checkout.
+- The workflow file must be committed on the local `--base` branch, because the worktree is a fresh checkout of it; pi-tick does not fetch. `--setup` installs dependencies in that checkout.
 - `--timeout-ms` must be above the worst case from `potok validate` (131m for the example, so 150m here), and `--kill-grace-ms` 15000 leaves `potok` time to write its end event when pi-tick's timeout fires. `pi-tick kill` ignores that setting and uses its own `--grace-ms` (default 5000), so pass `--grace-ms 15000` there too.
 - pi-tick runs the prompt with `/bin/sh -c` and signals only that process group, so the prompt is one command started with `exec`: `potok` then is the signalled process instead of a child of the shell.
 
@@ -334,8 +334,8 @@ Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built f
 
 - [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
 - [x] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
-- [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
-- [ ] SKILL.md, with the review's example workflows as test cases
+- [x] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
+- [x] SKILL.md, with the example workflows in `examples/` as test cases
 - [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
 - [ ] v1.1: `depends_on`, parallel steps and `isolate: worktree`
 - [ ] Resume, then codex, agy and opencode adapters

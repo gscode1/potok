@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { holds, Invalid, loadWorkflow, render, type Values, worstCaseMs } from "../src/workflow.ts";
-import { fixture, potok, tempDir } from "./helpers.ts";
+import { example, potok, tempDir } from "./helpers.ts";
 
 const T = { timeout: 15_000 };
 
@@ -28,21 +28,25 @@ function errors(yaml: string): string[] {
 }
 
 test("the design example is valid, with the design's worst case", T, () => {
-  const wf = loadWorkflow(fixture("workflows/fix_tests.yaml"));
+  const wf = loadWorkflow(example("fix_tests.yaml"));
   assert.deepEqual(wf.steps.map((s) => s.id), ["test", "fix", "report"]);
   assert.match(wf.steps[1]!.prompt!, /\{\{steps\.test\.dir\}\}/);
   assert.equal(worstCaseMs(wf), 131 * 60_000);
-  const r = potok(["validate", fixture("workflows/fix_tests.yaml")], { home: tempDir() });
+  const r = potok(["validate", example("fix_tests.yaml")], { home: tempDir() });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "potok: fix_tests valid · 3 steps · worst case 2h11m");
 });
 
-test("review examples: sequential ones are valid, depends_on is refused", T, () => {
-  loadWorkflow(fixture("workflows/release_notes.yaml"));
-  loadWorkflow(fixture("workflows/nightly_fix_tests.yaml"));
-  const r = potok(["validate", fixture("workflows/pr_review.yaml")], { home: tempDir() });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /step review_security: depends_on \(parallel steps\) comes in v1\.1/);
+test("depends_on is refused until v1.1", T, () => {
+  assert.deepEqual(errors(`
+name: p
+steps:
+  - id: a
+    run: echo
+  - id: b
+    depends_on: [a]
+    run: echo
+`), ["step b: depends_on (parallel steps) comes in v1.1; steps run in file order"]);
 });
 
 test("lists every problem", T, () => {

@@ -1,4 +1,4 @@
-# The example from design.md, Layer 2.
+# The example from design.md, Layer 2. Scheduled nightly through pi-tick, see SKILL.md.
 name: fix_tests
 description: Run the tests; if they fail, let claude fix them until they pass.
 inputs:

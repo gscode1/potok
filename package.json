@@ -8,7 +8,9 @@
     "potok": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "examples",
+    "SKILL.md"
   ],
   "engines": {
     "node": ">=24"

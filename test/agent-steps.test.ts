@@ -76,7 +76,7 @@ steps:
 `);
   const r = run(s);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout.trim().split("\n").at(-1)!, /^potok: ag ok in \d+s · 3 ran, 0 skipped · \$0\.00 · run /);
+  assert.match(r.stdout.trim().split("\n").at(-1)!, /^potok: ag ok in \d+s · 3 ran, 0 skipped · <\$0\.01 · run /);
   const dir = runDir(s.home);
   const want = `Say kiwi to world; files in ${join(dir, "steps/01-a")}. Keep {{ .Go }}.`;
   assert.equal(readFileSync(join(dir, "steps/02-b/prompt.md"), "utf8"), want);
