@@ -1,0 +1,335 @@
+# potok — agent-agnostic workflow runner
+
+Dec 7, 2026
+
+## Summary
+
+Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,500 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another.
+
+- **Goal:** workflows that a coding agent can write on request, and that run when you or an agent start them, or on a schedule through pi-tick, and that can be diagnosed when they fail.
+- **Two ways to run, equally supported:** any coding agent (via SKILL.md: `potok list`, `potok run --detach`, `potok show`), and pi-tick on a schedule.
+- **Layer 1, `potok agent`:** one agent call with correct success detection, JSON Schema output and one tool-less re-ask, a saved transcript and a full process-tree kill. It later becomes the shared agent module for pi-tick and pi-projects.
+- **Layer 2, the runner:** steps in file order, `if`, `verify` loops, attempts, run state outside the repo, a lock, `log` and `show`.
+- **After v1:** parallel steps (`depends_on`) in v1.1, then resume and more adapters.
+- **Not Dagu:** its agent steps only build a command line and trust the exit code, so it would still need layer 1, plus a much larger tool around it.
+- **Version 1 ships as:** the npm package `@gscode1/potok` (command `potok`) and a SKILL.md. No scheduler, daemon, database or Pi extension; the Pi extension comes later as `pi-potok`.
+
+## Decision: build, not adopt
+
+No existing tool handles agent CLIs correctly, and the closest one, Dagu, would still need layer 1. Two Fable reviews and three Opus reviews on 2026-12-07 led here; the Dagu points below were checked in its source (HEAD 44d1316).
+
+| Option | What it offers | Why not |
+| --- | --- | --- |
+| [Dagu](https://github.com/dagucloud/dagu) (4.8k★, GPLv3, Go) | `dagu start` without a server, `depends`, `repeat_policy`, `dagu retry`, `output_schema`, `validate` | CLI agent steps are an argument table (`provider.go`): success is the exit code, so a pi model error counts as success. Its other harness path needs agents that speak the ACP protocol. `output_schema` needs bare JSON on stdout. Timeout kills one process group, so agents' Bash children survive. No agy. About 255 Go packages for one developer to depend on |
+| [Archon](https://github.com/coleam00/archon) (24k★) | YAML DAG, loops, resume | Claude, Codex and Pi only; SQLite; creates its own worktrees, which clashes with pi-tick |
+| [pi-taskflow](https://github.com/heggria/taskflow) (81★) | DAG with 12 phase types, many agents | About 122k lines; rejected as over-engineered |
+| Pi workflow packages ([pi-subagents](https://github.com/nicobailon/pi-subagents), [pi-extensible-workflows](https://github.com/vekexasia/pi-extensible-workflows)) | JS-scripted workflows | Pi only; schedules last only while a Pi session is open |
+| [agent-workflow-sdk](https://github.com/dankosorkin/agent-workflow-sdk) (0★) | Python graph, checkpoints | No shell steps in its declarative format, no CLI to run a workflow |
+| **potok (chosen)** | Exactly the needed parts, pi-projects adapters | About 1,500 lines to write and maintain |
+
+What would reopen the question: needing a web UI, approvals or many hosts; the runner passing about 2,000 lines; or resume and parallel steps proving hard to get right. Dagu's runner could then be used with `potok agent` as a custom harness, and layer 1 carries over unchanged.
+
+## Architecture
+
+pi-tick and any agent start the runner; the runner runs shell steps itself and every agent step through `potok agent`, and writes all state to one run folder.
+
+## Layer 1: potok agent
+
+`potok agent` runs one headless agent call and reports honestly whether it worked. The runner uses it for every agent step, and anyone can call it directly.
+
+```
+potok agent --agent claude --prompt-file fix.md [--schema out.schema.json]
+            [--model sonnet] [--cwd .] [--permission edit|read]
+            [--timeout 30m] [--idle-timeout 0] [--dir <folder>]
+```
+
+- **stdout:** the validated JSON when a schema is given, else the agent's final message. Nothing else is printed there.
+- **Exit code:** 0 success, 1 the call failed (error kind in `result.json`), 2 bad usage.
+- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens, cost), `output.json`.
+- **`output.json`:** the validated JSON with a schema; without one, the final message as a JSON string.
+
+### Adapters
+
+One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set.
+
+| Agent | Event stream | Schema enforced by the agent | Session resume | Version |
+| --- | --- | --- | --- | --- |
+| claude | `-p --output-format stream-json --verbose` | `--json-schema` | `--resume` / `--session-id` | 1 |
+| pi | `-p --mode json` | No | `--session-id` | 1 |
+| codex | `exec --json` | `--output-schema` | `exec resume <id>` | later |
+| agy | `--print --output-format stream-json` | `--json-schema` | `--conversation` | later |
+| opencode | `run --format json` | No | `--session` | later |
+
+### Output check and re-ask
+
+1. Take the final assistant message from the event stream.
+2. Parse it whole, else its last fenced JSON block, and validate it against the schema with one JSON Schema library, even when the agent enforced the schema itself.
+3. On failure, resume the same session once with all tools off (claude `--tools ""`, pi `--no-tools`), asking for only the JSON and listing the errors. The re-ask cannot touch files and runs inside the call's timeout.
+4. Still invalid, or the session cannot be resumed: exit with `schema_invalid` and the reason.
+
+### Processes
+
+- The agent runs in its own process group. On macOS, `caffeinate -i -w <pid>` keeps the laptop awake while `potok` runs.
+- Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick) fires when `out.jsonl` stops growing; agents are silent during long tool calls such as a test suite, so set it only when needed.
+- On timeout or a signal, `killTree` from pi-projects `src/proc.ts` sends SIGTERM to every process group under the agent, then SIGKILL after 2 s. Agents run Bash tools in their own groups, so a single group kill would miss them.
+
+### Permissions
+
+New work: pi-projects runs every agent with one fixed full-access set of flags.
+
+- `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist.
+- `read`: only read tools and no shell: claude `--tools Read,Grep,Glob`, pi `--tools read,grep,find,ls`.
+
+Agents are not sandboxed; scheduled jobs run in a pi-tick worktree.
+
+## Layer 2: the runner
+
+A workflow is one YAML file, by convention `.potok/<name>.yaml` in the repo, holding steps that are each a shell command or an agent call. In v1 steps run one after another, in file order. Values move through files and environment variables, never pasted into a shell command.
+
+### Example
+
+```yaml
+name: fix_tests
+description: Run the tests; if they fail, let claude fix them until they pass.
+inputs:
+  target: { default: "src" }
+steps:
+  - id: test
+    timeout: 10m
+    run: |
+      if npm test -- "$POTOK_INPUT_TARGET" > "$POTOK_STEP_DIR/test.log" 2>&1
+      then echo '{"result": "pass"}' > "$POTOK_OUTPUT"
+      else echo '{"result": "fail"}' > "$POTOK_OUTPUT"
+      fi
+  - id: fix
+    if: steps.test.output.result == fail
+    agent: claude
+    prompt_file: prompts/fix.md   # may use {{inputs.target}} and {{steps.test.dir}}/test.log
+    output_schema:
+      type: object
+      required: [summary]
+      properties: { summary: { type: string } }
+    verify: npm test -- "$POTOK_INPUT_TARGET"
+    attempts: 3
+    timeout: 20m
+  - id: report
+    if: steps.fix.status == ok
+    timeout: 1m
+    run: jq -r .summary "$POTOK_STEP_FIX_OUTPUT" > "$POTOK_RUN_DIR/report.md"
+```
+
+On a green night `fix` and `report` are skipped and the run is `ok`. Worst case: 10m + 3 × (20m agent + 20m verify) + 1m = 131m.
+
+### Workflow fields
+
+- `name` (required, `[a-z0-9_]+`): identifies the workflow for its lock and run history.
+- `description`: one line, shown by `potok list` so an agent can pick the right workflow.
+- `inputs`: names `[a-z0-9_]+`, each with `default` or `required: true`. Values are strings, given as `potok run <file> --input target=api`.
+
+### Step fields
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `[a-z0-9_]+`, unique |
+| `run` | Shell command (`/bin/sh -c`). Never templated. Use `run: \|` for multi-line commands or ones containing `: `, which plain YAML rejects |
+| `agent` + `prompt` or `prompt_file` | Runs `potok agent`. Only prompts are templated; paths are relative to the workflow file |
+| `model`, `cwd`, `permission` | Passed to `potok agent`; `cwd` is relative to the repo root, which is the default |
+| `output_schema` | Agent steps: JSON Schema for the output |
+| `verify` | Agent steps: a shell check run after each attempt, in the step's `cwd`, with the step's `timeout`. A non-zero exit is a failed attempt |
+| `attempts` | Total runs of the step, default 1. Each attempt is a fresh session with its own `attempt-<n>/` folder. From attempt 2 the prompt ends with a fixed section "Previous attempt failed" holding the error and the last 4 KB of verify output. Use more than 1 on editing steps only with `verify`, and never on steps that post or publish |
+| `if` | One comparison, `<ref> == <value>` or `!=`. `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>` for a step above. Compared as text; JSON values as their JSON text (`true`, `3`) |
+| `timeout` | Per attempt, like `20m`; default 30m |
+| `idle_timeout` | Agent steps only; default off |
+| `continue_on_error` | Later steps still run when this one fails |
+
+### Passing values
+
+- Each step gets a folder, `$POTOK_STEP_DIR`, and the run a folder, `$POTOK_RUN_DIR`. Shell steps write files there for later steps.
+- Every step has an `output.json` in its folder:
+  - an agent step: as in Layer 1 (validated JSON, or the final message as a JSON string);
+  - a shell step: the JSON it wrote to `$POTOK_OUTPUT`, or `null` if it wrote nothing;
+  - a skipped or failed step: `null`.
+- Shell steps read earlier steps through `POTOK_INPUT_<NAME>`, `POTOK_STEP_<ID>_STATUS`, `POTOK_STEP_<ID>_OUTPUT` (path to `output.json`) and `POTOK_STEP_<ID>_DIR`, usually with `jq`.
+- Every step inherits `potok`'s environment, so tokens such as `GH_TOKEN` come from there. The environment is never written to disk.
+- Prompts use `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects and arrays render as JSON; values of skipped or failed steps render empty.
+- `potok validate` checks every reference: the step exists, is above, and declares the field in its `output_schema`.
+
+### Status rules
+
+- A step ends `ok`, `failed` or `skipped`.
+- A step whose `if` is false is skipped. A comparison on `status` works on any step (`steps.fix.status == skipped`); one on the output of a skipped or failed step is false.
+- After a failed step, all later steps are skipped and the run is `failed`, unless the step has `continue_on_error`: then later steps run and the run ends `ok_with_errors`.
+
+### Parallel steps (v1.1)
+
+A step without `depends_on` waits for all steps above it, so v1 files keep working. `depends_on: [a, b]` waits only for those steps, which must be above it, so cycles cannot happen; `depends_on: []` starts at once. Up to 4 steps run at a time. A step runs once each dependency is `ok`, `skipped`, or failed with `continue_on_error`. Steps running side by side share one checkout, so `potok validate` warns when more than one of them can edit (an agent with `permission: edit` or any shell step).
+
+## Reliability
+
+Every way a run can end leaves a record and a summary line, and no run is silently lost or doubled.
+
+| Situation | What potok does |
+| --- | --- |
+| Runner killed (pi-tick timeout or `pi-tick kill`, Ctrl+C, an agent stopping it) | On SIGTERM or SIGINT it first writes the run end event and the summary line, then kills all step trees with a 2 s grace. pi-tick sends SIGKILL after `--kill-grace-ms` (default 5 s), so potok jobs set it to 15000 |
+| Runner dies without warning (crash, OOM, SIGKILL) | The run start event holds the runner's pid and start time, and each agent's step start event holds the agent's. `potok show` and `potok log` mark a run as `lost` when its runner is gone and it has no end event. The next run of that workflow, on taking over the stale lock, kills the lost run's surviving agents (checked with `isSameProcess`) |
+| Unexpected error in potok itself | Caught at the top: error kind `internal`; an agent missing from `PATH` is `spawn_error` |
+| Same workflow started twice | A `lock` file per workflow, created exclusively, holding pid and start time. The second run exits 75 with `busy` in its summary. Taking over a stale lock goes through an exclusive `lock.taking` file, as pi-projects' coordinator does, so two starters cannot both take it |
+| Agent hangs | Step `timeout` per attempt (default 30m), on wall-clock time; `killTree` ends it. `idle_timeout` is off unless set |
+| Laptop sleeps | `caffeinate -i -w <potok pid>` for the whole run on macOS; deadlines use wall-clock time, so sleep counts |
+| Half-written files | `output.json` and state files are written to a temp file and renamed. A step is `ok` only if its end event says so. Each event is one appended line; if the file does not end in a newline (a torn write), one is written first, and readers skip lines that do not parse |
+
+### Reruns
+
+v1 has no resume: a failed run is rerun from the start with `potok run`, and pi-tick does that on its next fire. Notes for resume after v1:
+
+- Same run id, events appended; rerun every step that is not `ok` and every step after it, since later outputs may depend on it.
+- Accept a checkout whose `HEAD` descends from the recorded one (`git merge-base --is-ancestor`), so the `tick/<job>/<run>` branch works; refuse otherwise.
+- Kill orphaned agents first, and list editing steps that may have left half-done changes.
+
+### Run state
+
+State lives outside the repo, so it is never committed and survives pi-tick removing its worktree:
+
+```
+~/.local/state/potok/<repo>-<hash>/<name>/<run-id>/
+```
+
+- `<repo>` is the main checkout's folder name and `<hash>` the first 6 hex characters of a SHA-256 of its path, both from `git rev-parse --path-format=absolute --git-common-dir`. This gives the same answer inside a pi-tick worktree, and two repos named `app` stay apart.
+- `<run-id>` is `YYYYMMDD-HHMMSS-xxxx` in local time with 4 random hex characters. `potok show <run-id>` finds a run by its id alone.
+- Folders are created with mode 0700. Runs are never pruned in v1.
+
+### Secrets
+
+v1 has no secret inputs. Secrets reach steps through `potok`'s own environment, which every step inherits and which is never written to disk. Transcripts can still contain whatever an agent printed, so the run folders stay private.
+
+## Observability
+
+A failed run is understood from its summary line, on the phone or in an agent's chat, and fully diagnosed with `potok show`. Everything is plain files in the run folder; there is no service.
+
+### Run folder
+
+```
+~/.local/state/potok/<repo>-<hash>/<name>/<run-id>/
+  events.jsonl            # the only record; status is derived from it
+  steps/<n>-<id>/
+    cmd | prompt.md       # what ran, after templating
+    output.json           # the step's output
+    attempt-<n>/
+      out.jsonl | out.log # agent event stream, or shell stdout and stderr
+      result.json         # status, error kind, duration, tokens, cost
+      verify.log          # verify output
+```
+
+The workflow's `lock` sits one level up, in `<name>/`.
+
+### Events
+
+Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
+
+| Type | Fields |
+| --- | --- |
+| `run_start` | `workflow`, `file`, `inputs`, `repo`, `cwd`, `head`, `pid`, `pid_start`, `potok_version` |
+| `step_start` | `step`, `attempt`, `pid`, `pid_start` |
+| `verify` | `step`, `attempt`, `exit`, `ms` |
+| `reask` | `step`, `attempt`, `ok` |
+| `step_end` | `step`, `attempt`, `status`, `error`, `message`, `ms`, `tokens`, `cost` |
+| `run_end` | `status`, `error`, `summary` |
+
+Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error`, `killed`, `spawn_error`, `internal`. A run without `run_end` whose runner is gone shows as `lost`.
+
+### Summary line
+
+`potok run` prints only progress lines and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary.
+
+```
+potok: fix_tests ok in 4m12s · 1 ran, 2 skipped · $0.42 · run 20261207-030000-ab12
+potok: fix_tests failed at fix (verify_failed) attempt 3/3 after 1h52m: 2 tests still fail in api.test.ts · run 20261207-030000-ab12
+potok: fix_tests busy: run 20261207-030000-ab12 still running
+```
+
+### Commands
+
+| Command | Does | Exit code |
+| --- | --- | --- |
+| `potok list` | Workflows in `.potok/` with their description and last run status | 0 |
+| `potok validate <file>` | Errors, warnings, and the worst-case duration (timeouts × attempts, verify included) | 0 valid, 2 invalid |
+| `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps and rendered prompts; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
+| `potok log [name] [--failed]` | Run history, newest first: run id, status, duration, cost, failed step. Same shape as `pi-tick log` | 0 |
+| `potok show <run-id> [--step <id>] [--json]` | Run status (including `running` and `lost`), step table with attempts, duration, tokens and cost, then the failed step's error and output tail; `--step` renders that step's transcript as text | 0 |
+| `potok agent ...` | One agent call (Layer 1) | 0, 1, 2 |
+
+`--detach` exists for agents: their shell tools usually time out after a few minutes (Claude Code's Bash after at most 10), so an agent starts longer runs detached and checks `potok show <run-id> --json`.
+
+The transcript renderer is written for plain text (about 100 lines). pi-projects' `src/view.ts` cannot be copied, because it depends on pi-tui.
+
+From the phone: a sample `--on-complete` script ships with `potok` and sends the summary line with `ntfy-send`. For details, run `potok show` in a Rex pane.
+
+## Integration
+
+Agents and pi-tick start workflows the same way, through the `potok` CLI.
+
+### From any coding agent
+
+A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support.
+
+- **"Create a workflow that …":** write `.potok/<name>.yaml` with a `description`, run `potok validate` and `potok run --dry-run`, then one real run.
+- **"Run the fix_tests workflow" (now or from time to time):** `potok list` to find it, `potok run .potok/<name>.yaml --detach`, then `potok show <run-id> --json` until it ends, and reply with the summary line. On `busy`, report the run already in progress.
+
+The SKILL also carries the example workflows and the YAML trap (`run: |`).
+
+### From pi-tick
+
+```
+pi-tick add nightly-fix --agent command --prompt "potok run .potok/fix_tests.yaml" \
+  --cwd ~/code/myapp --isolate worktree --base main --kind daily --time 03:00 \
+  --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
+```
+
+- pi-tick does the schedule, `--when` guard, worktree and `--on-complete`, and keeps `potok`'s last line as the run summary and its exit code as success.
+- pi-tick never retries a command job once it has started, so `potok` owns attempts.
+- The workflow file must be committed on `--base`, because the worktree is a fresh checkout.
+- `--timeout-ms` must be above the worst case from `potok validate` (131m for the example, so 150m here), and `--kill-grace-ms` 15000 leaves `potok` time to write its end event.
+
+### Later
+
+- **v1.1:** parallel steps with `depends_on`.
+- **Resume:** `potok resume <run-id>`, following the notes under Reruns.
+- **Shared agent module:** `potok agent`'s adapters and process helpers become one module for pi-tick, pi-projects and `potok`. Building the command line stays in each tool, because sessions, permissions and tool lists differ.
+- **More adapters:** codex, agy and opencode, as listed in Layer 1.
+- **Pi extension `pi-potok`:** a `workflow_run` tool, `/potok` command and live view.
+- **Rex:** remote hosts follow pi-projects Rex mode: the host runs `potok` with its own state, and the local side calls `rex -S <host> run --wait --keep-open -s <session> -- potok <op>`, pushes the workflow with `rex cp` and pulls the run folder back. Plain-file state and a CLI for every operation keep this cheap.
+
+## Scope, risks and next steps
+
+### Version 1
+
+| In | Out |
+| --- | --- |
+| `potok agent` with claude and pi adapters | codex, agy, opencode adapters |
+| Shell and agent steps in order, `if`, `verify`, `attempts`, `continue_on_error` | Parallel steps (v1.1), loops beyond `verify`, approval gates, cost budgets, an expression language |
+| Run state, lock, lost detection | Resume, secret inputs, run pruning |
+| `list`, `validate`, `run [--dry-run] [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
+| npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
+
+Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
+
+### Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Success detection, re-ask or tree kill fail under launchd in a pi-tick worktree (PATH, login, detached HEAD) | Next step 1 tests exactly this before the runner exists |
+| The runner grows into another taskflow | Cap at about 1,500 lines; every new field needs a real workflow that cannot be written without it |
+| Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared module later fixes it once for all tools |
+| `potok` or agents not on `PATH` under launchd | `spawn_error` in the summary; `pi-tick doctor` does not check that `potok` is on `PATH`, so step 1 covers it |
+| A detached run dies with its agent's session | It is a separate process group and outlives the agent's shell; `potok show` reports `lost` if it dies |
+
+### Next steps
+
+- [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job with the ntfy `--on-complete`; let it fail once and `pi-tick kill` it once mid-run
+- [ ] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
+- [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
+- [ ] SKILL.md, with the review's example workflows as test cases
+- [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
+- [ ] v1.1: `depends_on` and parallel steps
+- [ ] Resume, then codex, agy and opencode adapters
+- [ ] Extract the shared agent module

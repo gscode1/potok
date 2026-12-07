@@ -1,0 +1,50 @@
+name: pr-review
+inputs:
+  pr: {}                     # Q: how to mark an input required with no default?
+parallel: 2                  # Q: top-level? default?
+steps:
+  - id: diff
+    run: gh pr diff "$WF_INPUT_PR" > /tmp/wf-pr.diff   # again no run dir var
+  - id: review_security                # Q: is `review-security` legal? -> WF_STEP_REVIEW-SECURITY_*
+    depends_on: [diff]
+    agent: claude
+    permission: read
+    prompt: "Review /tmp/wf-pr.diff for security issues. PR {{inputs.pr}}."
+    output_schema: &findings
+      type: object
+      required: [findings]
+      properties:
+        findings:
+          type: array
+          items:
+            type: object
+            required: [file, line, severity, note]
+            properties:
+              file: { type: string }
+              line: { type: integer }
+              severity: { enum: [high, medium, low] }
+              note: { type: string }
+  - id: review_correctness
+    depends_on: [diff]
+    agent: codex
+    permission: read
+    prompt: "Review /tmp/wf-pr.diff for correctness bugs."
+    output_schema: *findings           # Q: YAML anchors allowed? validate may not like it
+  - id: merge
+    depends_on: [review_security, review_correctness]
+    agent: claude
+    permission: read
+    # Q: how does an array of objects render inside {{ }}? JSON? YAML? [object Object]?
+    prompt: |
+      Merge and dedupe these findings.
+      Security: {{steps.review_security.findings}}
+      Correctness: {{steps.review_correctness.findings}}
+    output_schema:
+      type: object
+      required: [verdict, comment_md]
+      properties:
+        verdict: { enum: [approve, comment, request_changes] }
+        comment_md: { type: string }
+  - id: post
+    # no depends_on: waits for the step above (merge) only -- fine here, a trap elsewhere
+    run: gh pr comment "$WF_INPUT_PR" --body "$WF_STEP_MERGE_COMMENT_MD"

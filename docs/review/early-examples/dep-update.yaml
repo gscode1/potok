@@ -1,0 +1,30 @@
+name: dep-update
+# Wanted: "upgrade, check, let agent fix, re-check, up to 3 times". Loops are out of scope,
+# and `attempts` re-runs only the agent, not the check, so the loop is unrolled by hand.
+steps:
+  - id: upgrade
+    run: npx npm-check-updates -u --target minor && npm install
+  - id: check1
+    run: npm run build && npm test > /tmp/wf-check.log 2>&1
+    continue_on_error: true
+  - id: fix1
+    if: steps.check1.exit_code != 0
+    agent: pi
+    prompt: "Dependency upgrade broke the build/tests; see /tmp/wf-check.log. Fix it."
+    output_schema: { type: object, required: [summary], properties: { summary: { type: string } } }
+  - id: check2
+    if: steps.fix1.status == ok
+    run: npm run build && npm test > /tmp/wf-check.log 2>&1
+    continue_on_error: true
+  - id: fix2
+    if: steps.check2.exit_code != 0     # Q: check2 skipped -> exit_code "" -> "" != 0 is TRUE? runs wrongly
+    agent: pi
+    prompt: "Still failing; see /tmp/wf-check.log. Previous attempt: {{steps.fix1.summary}}"
+    output_schema: { type: object, required: [summary], properties: { summary: { type: string } } }
+  - id: check3
+    if: steps.fix2.status == ok
+    run: npm run build && npm test
+  # Q: how to say "succeed if check1 OR check2 OR check3 passed"? No `or`; final status unclear
+  # when check1/check2 failed with continue_on_error.
+  - id: commit
+    run: git commit -am "Update dependencies (minor)"

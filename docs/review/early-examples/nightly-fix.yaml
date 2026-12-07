@@ -1,0 +1,31 @@
+name: nightly-fix
+inputs:
+  base: { default: "main" }
+steps:
+  - id: test
+    # Q: shell output can't reach a prompt; WF_RUN_DIR is not documented, so guess a path
+    run: npm test > /tmp/wf-test.log 2>&1
+    continue_on_error: true
+  - id: fix
+    if: steps.test.exit_code != 0
+    agent: claude
+    prompt: |
+      Tests fail. Log is in /tmp/wf-test.log (no way to inline it: shell steps expose no output).
+      Fix the code, not the tests. Reply with JSON.
+    output_schema:
+      type: object
+      required: [summary, files_changed]
+      properties:
+        summary: { type: string }
+        files_changed: { type: array, items: { type: string } }   # how is an array put in env?
+    timeout: 20m
+  - id: retest
+    if: steps.fix.status == ok
+    run: npm test
+  - id: pr
+    if: steps.retest.status == ok         # also implies fix ran; no `and` available
+    run: |
+      git switch -c "wf/nightly-$(date +%Y%m%d)"
+      git commit -am "Fix failing tests" -m "$WF_STEP_FIX_SUMMARY"
+      git push -u origin HEAD
+      gh pr create --base "$WF_INPUT_BASE" --title "Nightly test fix" --body "$WF_STEP_FIX_SUMMARY"

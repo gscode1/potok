@@ -1,0 +1,42 @@
+name: release-notes
+inputs:
+  from_tag: {}
+  to: { default: "HEAD" }
+steps:
+  - id: log
+    # want structured shell output (tag date, commit count) -- not possible; shell exposes status only
+    run: git log --oneline "$WF_INPUT_FROM_TAG..$WF_INPUT_TO" > /tmp/wf-commits.txt
+  - id: classify
+    agent: claude
+    model: sonnet
+    permission: read
+    prompt: "Classify the commits in /tmp/wf-commits.txt."
+    output_schema:
+      type: object
+      required: [breaking, features, fixes, has_breaking]
+      properties:
+        has_breaking: { type: boolean }
+        breaking: { type: array, items: { type: string } }
+        features: { type: array, items: { type: string } }
+        fixes: { type: array, items: { type: string } }
+  - id: migration
+    if: steps.classify.has_breaking == true   # Q: boolean true vs string "true"? quoting?
+    agent: claude
+    permission: read
+    prompt: "Write a migration guide for: {{steps.classify.breaking}}"
+    output_schema: { type: object, required: [guide_md], properties: { guide_md: { type: string } } }
+  - id: notes
+    agent: codex
+    permission: edit
+    # migration may be skipped: does {{steps.migration.guide_md}} render "" or raise template_error?
+    prompt: |
+      Prepend release notes to CHANGELOG.md.
+      Features: {{steps.classify.features}}
+      Fixes: {{steps.classify.fixes}}
+      Migration: {{steps.migration.guide_md}}
+    output_schema: { type: object, required: [version], properties: { version: { type: string } } }
+  - id: tag
+    # nested data needs jq on the file; is WF_STEP_CLASSIFY_OUTPUT set for every agent step?
+    run: |
+      n=$(jq '.fixes | length' "$WF_STEP_CLASSIFY_OUTPUT")
+      git tag -a "v$WF_STEP_NOTES_VERSION" -m "$n fixes"

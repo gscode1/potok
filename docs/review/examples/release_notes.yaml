@@ -1,0 +1,83 @@
+# Release notes: collect commits -> agent classifies -> agent writes notes -> shell writes file and drafts a release.
+name: release_notes
+inputs:
+  since: { required: true }        # previous tag, e.g. v1.4.0
+  version: { required: true }      # new version, e.g. v1.5.0
+  draft: { default: "true" }       # Q: inputs are strings only? no type: boolean?
+steps:
+  - id: commits
+    run: |
+      git log --no-merges --format='%H%x09%s' "$WF_INPUT_SINCE"..HEAD \
+        | jq -R -s 'split("\n") | map(select(length>0) | split("\t") | {sha: .[0], subject: .[1]})
+                    | {commits: .}' > "$WF_OUTPUT"
+    output_schema:
+      type: object
+      required: [commits]
+      properties:
+        commits:
+          type: array
+          items:
+            type: object
+            required: [sha, subject]
+            properties: { sha: { type: string }, subject: { type: string } }
+
+  - id: classify
+    agent: claude
+    model: sonnet
+    permission: read
+    # Q: a large commit list rendered inline as JSON may blow the prompt; pointing at
+    # {{steps.commits.dir}}/output.json instead — is output.json's location in the dir guaranteed? Doc says yes.
+    prompt: |
+      Classify every commit in {{steps.commits.dir}}/output.json for release {{inputs.version}}.
+      Use `git show <sha>` if a subject is unclear.
+      Return JSON with arrays features, fixes, breaking, internal; each item {sha, title}
+      where title is a user-facing one-liner. Put every commit in exactly one array.
+    output_schema:
+      type: object
+      required: [features, fixes, breaking, internal]
+      properties:
+        features: &items { type: array, items: { type: object, required: [sha, title], properties: { sha: { type: string }, title: { type: string } } } }
+        fixes: *items
+        breaking: *items
+        internal: *items
+
+  - id: has_breaking
+    # Gate step: `if` can't test array length, so compute a flag.
+    # Plain scalar with ': ' inside breaks YAML; always use a block scalar for run.
+    run: |
+      jq '{breaking: ((.breaking | length) > 0)}' "$WF_STEP_CLASSIFY_OUTPUT" > "$WF_OUTPUT"
+    output_schema: { type: object, required: [breaking], properties: { breaking: { type: boolean } } }
+
+  - id: migration
+    if: steps.has_breaking.output.breaking == true   # Q: boolean compared as string "true"? assumed.
+    agent: claude
+    permission: read
+    prompt: |
+      These changes are breaking: {{steps.classify.output.breaking}}
+      Write a short migration guide in Markdown. Return JSON {markdown}.
+    output_schema: { type: object, required: [markdown], properties: { markdown: { type: string } } }
+
+  - id: write
+    agent: claude
+    permission: read
+    prompt: |
+      Write release notes for {{inputs.version}} in Markdown.
+      Features: {{steps.classify.output.features}}
+      Fixes: {{steps.classify.output.fixes}}
+      Breaking: {{steps.classify.output.breaking}}
+      Migration guide (may be empty): {{steps.migration.output.markdown}}
+      Skip internal changes. Return JSON {title, markdown}.
+    # Q: referencing a possibly-skipped step: validate requires it be a dependency (it is,
+    # implicitly) — and renders empty when skipped. Good, but must the field be declared in
+    # the skipped step's schema? Assumed yes, and it is.
+    output_schema:
+      type: object
+      required: [title, markdown]
+      properties: { title: { type: string }, markdown: { type: string } }
+
+  - id: publish
+    run: |
+      jq -r .markdown "$WF_STEP_WRITE_OUTPUT" > "$WF_STEP_DIR/notes.md"
+      flag=""; [ "$WF_INPUT_DRAFT" = "true" ] && flag="--draft"
+      gh release create "$WF_INPUT_VERSION" $flag \
+        --title "$(jq -r .title "$WF_STEP_WRITE_OUTPUT")" --notes-file "$WF_STEP_DIR/notes.md"

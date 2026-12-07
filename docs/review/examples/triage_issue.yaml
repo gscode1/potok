@@ -1,0 +1,91 @@
+# Stress test: inputs (required/default/secret), if on input via gate, skipped chains,
+# continue_on_error, a fan-out with mixed outcomes.
+name: triage_issue
+inputs:
+  issue: { required: true }
+  mode: { default: "comment" }              # comment | fix | dry_run
+  slack_webhook: { secret: true, default: "" }  # Q: how is a secret passed without leaking in argv/ps? env?
+steps:
+  - id: gate
+    # `if` cannot read inputs, so lift them into an output.
+    run: |
+      case "$WF_INPUT_MODE" in comment|fix|dry_run) ;; *) echo "bad mode" >&2; exit 1;; esac
+      notify=no; [ -n "$WF_INPUT_SLACK_WEBHOOK" ] && notify=yes
+      jq -n --arg m "$WF_INPUT_MODE" --arg n "$notify" '{mode: $m, notify: $n}' > "$WF_OUTPUT"
+    output_schema:
+      type: object
+      required: [mode, notify]
+      properties: { mode: { enum: [comment, fix, dry_run] }, notify: { enum: ["yes", "no"] } }
+
+  - id: fetch
+    depends_on: [gate]
+    run: gh issue view "$WF_INPUT_ISSUE" --json title,body,comments > "$WF_STEP_DIR/issue.json"
+
+  - id: lint
+    depends_on: []                        # runs at once, in parallel with gate/fetch
+    run: npm run lint > "$WF_STEP_DIR/lint.log" 2>&1
+    continue_on_error: true               # informative only
+
+  - id: analyze
+    depends_on: [fetch]
+    agent: pi
+    permission: read
+    prompt: |
+      Issue: {{steps.fetch.dir}}/issue.json. Find the likely cause in this repo.
+      Return JSON {kind: bug|feature|question, confidence: high|low, cause, files}.
+    output_schema:
+      type: object
+      required: [kind, confidence, cause, files]
+      properties:
+        kind: { enum: [bug, feature, question] }
+        confidence: { enum: [high, low] }
+        cause: { type: string }
+        files: { type: array, items: { type: string } }
+
+  - id: fix
+    depends_on: [gate, analyze, lint]
+    # Q: I need (mode == fix AND kind == bug AND confidence == high). `if` allows one comparison
+    # and no AND, so I'd need another gate step just to combine them. Kept one condition;
+    # the agent is told to bail out otherwise — weaker than a real condition.
+    if: steps.gate.output.mode == fix
+    agent: claude
+    prompt: |
+      Analysis: {{steps.analyze.output}}
+      Only if kind is "bug" with high confidence, fix it minimally and add a test.
+      Otherwise change nothing. Lint log (may be failing already): {{steps.lint.dir}}/lint.log
+      Return JSON {changed: "yes"|"no", summary}.
+    output_schema:
+      type: object
+      required: [changed, summary]
+      properties: { changed: { enum: ["yes", "no"] }, summary: { type: string } }
+    verify: npm test
+    # Q: verify runs even when the agent rightly decided to change nothing; fine here, but
+    # there is no "verify only if output.changed == yes".
+    attempts: 2
+    continue_on_error: true
+
+  - id: comment
+    depends_on: [gate, analyze, fix]
+    # Q: fix is failed+continue_on_error or skipped here. Depends-on rule says deps must be ok
+    # or skipped; assumed continue_on_error makes a failed dep acceptable.
+    if: steps.gate.output.mode != dry_run
+    run: |
+      {
+        jq -r '"Triage: \(.kind) (\(.confidence)). Likely cause: \(.cause)"' "$WF_STEP_ANALYZE_OUTPUT"
+        if [ "$WF_STEP_FIX_STATUS" = ok ]; then jq -r '"Fix: " + .summary' "$WF_STEP_FIX_OUTPUT"
+        elif [ "$WF_STEP_FIX_STATUS" = failed ]; then echo "Attempted fix failed verification."
+        fi
+      } > "$WF_STEP_DIR/body.md"
+      gh issue comment "$WF_INPUT_ISSUE" --body-file "$WF_STEP_DIR/body.md"
+
+  - id: notify
+    depends_on: [gate, comment]
+    # Q: if comment is skipped (dry_run), does notify still run? Yes per rules (skipped dep is fine).
+    # Q: can I test "skipped"? `if: steps.comment.status == skipped` — "an if on a skipped step's
+    # value is false" suggests this is always false, which makes it useless. Ambiguous.
+    if: steps.gate.output.notify == yes
+    run: |
+      curl -fsS -X POST -H 'Content-Type: application/json' \
+        -d "$(jq -n --arg t "triage #$WF_INPUT_ISSUE: comment=$WF_STEP_COMMENT_STATUS fix=$WF_STEP_FIX_STATUS" '{text: $t}')" \
+        "$WF_INPUT_SLACK_WEBHOOK"
+    continue_on_error: true

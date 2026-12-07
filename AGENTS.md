@@ -1,0 +1,53 @@
+# AGENTS.md
+
+## Project
+
+potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo) of *steps*, each a shell command or an *agent call*. Steps run one after another; parallel steps (`depends_on`) come in v1.1. Two layers: `potok agent` runs one headless coding-agent call (claude, pi; codex, agy and opencode later) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
+
+Status: designed, not built yet. `docs/design.md` is the one design page; read it first. This repo file is canonical; the original Claude Doc is no longer updated. Use its terms in code (workflow, step, run, attempt, verify, agent call, run folder, events, summary line, adapter). Do not invent synonyms.
+
+`docs/review/` holds drafts from the design review (example workflows, a SKILL.md draft, a module plan). They predate the rename from `wf` and are reference material, not the spec.
+
+## Keep it small
+
+- Size budget: about 1,500 lines of source, tests not counted (`docs/design.md`, Scope, risks and next steps > Version 1). Exceeding it needs an explicit operator decision.
+- Every new workflow field, command, error kind or state needs a real workflow that cannot be written without it. Before adding one, ask whether a sentence in SKILL.md would do.
+- One design page. No separate decision log, no multi-round adversarial reviews.
+- No abstraction with only one implementation. Agent adapters are a plain table, one entry per agent.
+- Code copied from pi-projects is marked `// from pi-projects <file>` and counts toward the budget. Copy, do not import; a shared agent module is extracted only after v1.
+
+## Toolchain
+
+- Node 24 or later, TypeScript run directly by Node (type stripping); `npm run build` emits `dist/`.
+- The check command is `npm run check` (type-check of `src/` and `test/`, then `node --test`). CI runs it on every pull request, on Linux and macOS.
+- Tests use a fake agent script, recorded agent event streams, temp dirs and no real clock dependency for deadlines. They must not depend on run order, fixed ports or paths outside a temp dir. Every test has a timeout.
+- Never run tests against the real `~/.local/state/potok`, a real pi-tick job or `~/.pi/agent`.
+- Real agent smoke runs (claude, pi) cost tokens: run them by hand when an adapter changes, not in CI.
+
+## Git workflow
+
+- Start every change from a GitHub issue (reuse one if it exists: `gh issue list --state all --search "<words>"`). Name the branch `<issue-number>-<slug>`.
+- One worktree per change from a fresh `origin/main`: `git fetch && git worktree add ../worktrees/potok-<topic> -b <topic> origin/main`. The main checkout stays on `main` and gets no commits.
+- Small commits, one logical change each, imperative subjects. No WIP or fixup commits in a PR.
+- Push explicitly (`git push -u origin <topic>`) and open the PR with `gh pr create --fill`. The body has `Closes #<n>.`, what changed, why, and which checks ran.
+- Then run `gh pr checks <n> --watch`. If a check fails, fix it, push and watch again. Report the final CI result.
+- Merge only after checks pass: `gh pr merge --squash --delete-branch <n>`. Then pull `main`, remove the worktree and the local branch.
+- Never force-push `main`, rewrite shared history, or bypass checks.
+
+## Coding rules
+
+- Strict TypeScript, no `any`. Small modules. Match the existing style. Comments explain why, not what.
+- Decide agent success from the agent's final event, never from its exit code alone.
+- If code and `docs/design.md` disagree, fix one of them in the same PR. The same for SKILL.md.
+- Never delete or skip a failing test to get green.
+
+## Secrets
+
+- Never commit `.env` files, keys, tokens or credentials. Never print or log secret values.
+- Agents use their own logins. Never write the environment to disk; run folders stay mode 0700.
+
+## Working as an AI agent
+
+- Plan, implement, then verify: run the checks and read the diff before you report done.
+- A subagent's report is not proof. Verify it yourself.
+- Stop and ask before any irreversible action, or when a request contradicts `docs/design.md`.
