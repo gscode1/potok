@@ -10,7 +10,7 @@ import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, re
 import { safe } from "./show.ts";
 import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
-export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run]";
+export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run] [--detach]";
 
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -82,13 +82,37 @@ function dryRun(wf: Workflow, inputs: Record<string, string>): number {
   return 0;
 }
 
+// The runner goes into its own session, so it outlives the agent shell that started it.
+// The id is printed once its run_start is written; a busy runner exits 75 before that.
+async function startDetached(args: string[], name: string, runDir: string, id: string, lockFile: string): Promise<number> {
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "run", ...args, "--run-id", id], { detached: true, stdio: "ignore" });
+  let code: number | null | undefined;
+  child.once("exit", (c) => (code = c));
+  child.unref();
+  while (code === undefined && !existsSync(join(runDir, "events.jsonl"))) await new Promise((r) => setTimeout(r, 50));
+  if (code === undefined) {
+    console.log(`potok: ${name} started run ${id}`);
+    return 0;
+  }
+  if (code === 75) console.log(`potok: ${name} busy: run ${(readJson(lockFile) as { run_id?: string } | undefined)?.run_id ?? "?"} still running`);
+  else console.error(`potok: ${name}: the background runner exited ${code} before starting`);
+  return code ?? 1;
+}
+
 export async function runCommand(args: string[]): Promise<number> {
   let wf: Workflow;
   let inputs: Record<string, string>;
   let repo: Repo;
+  let id = runId();
+  let detach = false;
   try {
-    const { values: v, positionals } = parseArgs({ args, allowPositionals: true, options: { input: { type: "string", multiple: true }, "dry-run": { type: "boolean" } } });
-    if (positionals.length !== 1) throw new Invalid([runUsage]);
+    const { values: v, positionals } = parseArgs({
+      args, allowPositionals: true,
+      // --run-id is internal: --detach hands its id to the background runner.
+      options: { input: { type: "string", multiple: true }, "dry-run": { type: "boolean" }, detach: { type: "boolean" }, "run-id": { type: "string" } },
+    });
+    if (positionals.length !== 1 || (v["run-id"] && !/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(v["run-id"]))) throw new Invalid([runUsage]);
+    [id, detach] = [v["run-id"] ?? id, v.detach === true];
     wf = loadWorkflow(positionals[0]!);
     inputs = resolveInputs(wf, v.input ?? []);
     if (v["dry-run"]) return dryRun(wf, inputs);
@@ -97,10 +121,10 @@ export async function runCommand(args: string[]): Promise<number> {
     for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(`potok: ${l}`);
     return 2;
   }
-  const id = runId();
   const wfDir = join(stateRoot(), repo.key, wf.name);
   mkdirSync(wfDir, { recursive: true, mode: 0o700 });
   const lockFile = join(wfDir, "lock");
+  if (detach) return startDetached(args.filter((a) => a !== "--detach"), wf.name, join(wfDir, id), id, lockFile);
   const lock = takeLock(lockFile, { pid: process.pid, start: processStart(process.pid), run_id: id });
   if (lock.busy) {
     console.log(`potok: ${wf.name} busy: run ${lock.busy.run_id} still running`);
@@ -158,16 +182,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const onSignal = (sig: NodeJS.Signals) => {
     if (ended) return;
     const message = `stopped by ${sig}`;
-    if (current) {
-      const { step, attempt, pid } = current;
-      emit({ type: "step_end", step: step.id, attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
-      skipRest(step.n, `after ${step.id} was killed`);
-      exitCode = finish("killed", message, { step, attempt });
-      if (pid) killing = killTree(pid);
-    } else {
-      skipRest(Object.keys(values.steps).length, "the run was killed");
-      exitCode = finish("killed", message);
-    }
+    const c = current;
+    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
+    skipRest(c ? c.step.n : Object.keys(values.steps).length, c ? `after ${c.step.id} was killed` : "the run was killed");
+    exitCode = finish("killed", message, c);
+    if (c?.pid) killing = killTree(c.pid);
   };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -292,7 +311,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     if (!ended) exitCode = finish(null);
   } catch (err) {
     const message = (err as Error).stack ?? String(err);
-    if (!ended) exitCode = current ? finish("internal", message, current) : finish("internal", message);
+    if (!ended) exitCode = finish("internal", message, current);
     if (current?.pid) killing = killTree(current.pid);
   } finally {
     // Until the kill is done, so a second signal does not end potok halfway through it.
