@@ -261,7 +261,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: a.cost + u.cost })) : null;
     writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
-      exit_code: last.end.code, signal: last.end.signal, reask,
+      exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied ?? [], // the re-ask has no tools to refuse
       tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null,
     }));
     if (error) {

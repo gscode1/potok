@@ -28,6 +28,7 @@ interface Result {
   tokens: { input: number; output: number } | null;
   cost: number | null;
   reask: { ok: boolean } | null;
+  permission_denied: string[];
 }
 
 // Each test gets its own HOME, so the default folder never touches the real ~/.local/state/potok.
@@ -166,6 +167,17 @@ test("two result events: texts joined, any error fails", T, async () => {
   const r2 = await bad.run();
   assert.equal(r2.code, 1);
   assert.match(bad.result().message, /boom/);
+});
+
+test("refused tools go to result.json, not into the answer", T, async () => {
+  const lines = readFileSync(okStream, "utf8").trim().split("\n");
+  const last = { ...JSON.parse(lines.at(-1)!), permission_denials: [{ tool_name: "Bash" }, { tool_name: "Bash" }] };
+  const s = setup({ FAKE_STREAM: streamFile([...lines.slice(0, -1), JSON.stringify(last)]) });
+  const r = await s.run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "done\n");
+  assert.equal(s.output(), "done");
+  assert.deepEqual(s.result().permission_denied, ["Bash"]);
 });
 
 test("missing agent binary is a spawn_error", T, async () => {
