@@ -134,12 +134,15 @@ test("show lists the run's inputs", T, () => {
   assert.doesNotMatch(s.p("show", s.p("log", "demo").stdout.split(" ")[0]!).stdout, /\ninputs:/); // none, no line
 });
 
-test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {
-  const lines = (agent: "claude" | "pi", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
+test("the transcript: text and tool calls from recorded claude, pi and codex streams", T, () => {
+  const lines = (agent: "claude" | "pi" | "codex", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
   assert.deepEqual(lines("claude", "claude-bad-model.jsonl").at(-1)?.startsWith("✗ success: "), true);
   assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
   assert.match(lines("pi", "pi-model-error.jsonl").at(-1)!, /^✗ /);
+  assert.deepEqual(lines("codex", "codex-tool.jsonl"), ["→ shell /bin/zsh -lc 'printf hi > note.txt'", "done"]);
+  assert.deepEqual(lines("codex", "codex-edit.jsonl"), ["I’ll add the requested file with `apply_patch`.", "→ edit /work/repo/edit.txt", "done"]);
+  assert.match(lines("codex", "codex-bad-model.jsonl").at(-1)!, /^✗ The 'nonexistent-9' model/);
   assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);
   const why = "x".repeat(300);
   const structured = { type: "assistant", message: { content: [{ type: "tool_use", name: "StructuredOutput", input: { fixed: false, why } }] } };

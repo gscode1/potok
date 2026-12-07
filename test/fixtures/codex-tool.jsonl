@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"01a251ec-a795-7fc1-b1a0-304a6808f68d"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'printf hi > note.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'printf hi > note.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":28776,"cached_input_tokens":14208,"cache_write_input_tokens":0,"output_tokens":48,"reasoning_output_tokens":0}}

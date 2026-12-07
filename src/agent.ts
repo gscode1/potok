@@ -10,7 +10,7 @@ import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
-  "usage: potok agent --agent claude|pi --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]";
+  `usage: potok agent --agent ${Object.keys(agents).join("|")} --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]`;
 
 type ErrorKind = "agent_error" | "schema_invalid" | "timeout" | "idle_timeout" | "killed" | "spawn_error" | "internal";
 
@@ -194,7 +194,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     return 2;
   }
   const startedAt = new Date();
-  const sessionId = randomUUID();
+  let sessionId: string = randomUUID(); // replaced by the id an agent picks itself (sessionId in Parsed)
   const result = (error: ErrorKind | null, message: string, extra: Record<string, unknown> = {}) => ({
     status: error ? "failed" : "ok", error, message, agent: o.agent, session_id: sessionId,
     ...extra, started_at: startedAt.toISOString(), ended_at: new Date().toISOString(), ms: Date.now() - startedAt.getTime(),
@@ -233,6 +233,7 @@ export async function agentCommand(args: string[]): Promise<number> {
       return { end, parsed, text, decided: decide(o, end, parsed, text) };
     };
     const first = await call(false, o.permission, adapter.stdin(o.prompt, o.schema?.text));
+    sessionId = first.parsed.sessionId || sessionId;
     let last = first;
     let [error, message] = first.decided;
     let value: unknown = first.parsed.final;
@@ -262,7 +263,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
       exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied ?? [], // the re-ask has no tools to refuse
-      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null,
+      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost || null, // agents that report no cost give null, not a made-up 0
     }));
     if (error) {
       // Last, because pi-tick keeps the last output line as the run's error.

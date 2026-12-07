@@ -1,5 +1,5 @@
 // The agent adapter table: one plain entry per agent (design.md, Layer 1: Adapters).
-// from pi-projects src/agents.ts: the claude and pi entries, without thinking.
+// from pi-projects src/agents.ts: the claude, pi and codex entries, without thinking.
 
 export interface Usage {
   input: number;
@@ -17,9 +17,10 @@ export interface Parsed {
   usage: Usage | null;
   completed: boolean; // the agent's own end event was seen
   denied?: string[]; // tools the agent was refused: worth surfacing, not a failure of the turn
+  sessionId?: string; // set by agents that pick the id themselves; the re-ask resumes it
 }
 
-// edit: the agent's usual tools; read: only tools that read files, no shell (design.md,
+// edit: the agent's usual tools; read: only tools that read files, no shell, or codex's read-only sandbox (design.md,
 // Permissions); none: the schema re-ask, which must not touch files.
 export type Tools = "edit" | "read" | "none";
 
@@ -44,6 +45,9 @@ interface Adapter {
 function protect(prompt: string): string {
   return /^[-@/]/.test(prompt) ? ` ${prompt}` : prompt;
 }
+
+// For agents without a schema flag: the schema goes in the prompt, and the check reads the fenced block.
+const withSchema = (prompt: string, schema?: string) => (schema ? `${prompt}\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n${schema}` : prompt);
 
 export type Json = Record<string, unknown>;
 
@@ -83,6 +87,13 @@ const PI_TOOLS = {
   // --no-approve: project-local settings, skills and prompts are ignored, as an untrusted repo's would be.
   read: ["--tools", "read,grep,find,ls", "--no-approve"],
   none: ["--no-tools", "--no-approve"],
+};
+// read: codex's read-only OS sandbox (Seatbelt, Landlock) around a shell that stays; -c, as `exec resume` has no -s.
+const CODEX_READ = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "shell_environment_policy.inherit=core", "-c", 'web_search="disabled"'];
+const CODEX_TOOLS = {
+  edit: ["--dangerously-bypass-approvals-and-sandbox"], // workspace-write blocks a worktree's .git and the network
+  read: CODEX_READ,
+  none: [...CODEX_READ, "--disable", "shell_tool", "--disable", "unified_exec"], // apply_patch stays, inside the sandbox
 };
 
 export const agents = {
@@ -147,7 +158,7 @@ export const agents = {
       "--session-id", o.sessionId,
     ],
     // pi has no schema flag, so the schema goes in the prompt.
-    stdin: (prompt: string, schema?: string) => protect(schema ? `${prompt}\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n${schema}` : prompt),
+    stdin: (prompt: string, schema?: string) => protect(withSchema(prompt, schema)),
     // The last assistant message is the answer; pi exits 0 on a model error.
     parse: (out) => {
       let final = "";
@@ -178,6 +189,47 @@ export const agents = {
       if (e.type === "tool_execution_start") return [tool(e.toolName, e.args)];
       if (e.type !== "message_end" || m.role !== "assistant") return [];
       return [...textsOf(m.content), ...(m.stopReason === "error" ? [`✗ ${String(m.errorMessage ?? "model error")}`] : [])];
+    },
+  },
+  codex: {
+    // --ignore-user-config drops config.toml with its MCP servers, providers and project trust; the login stays.
+    // codex picks the thread id itself, so o.sessionId is only used to resume.
+    argv: (o) => [
+      process.env.POTOK_CODEX_BIN || "codex", "exec", ...(o.resume ? ["resume"] : []),
+      "--json", "--ignore-user-config", "--skip-git-repo-check", "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
+      ...CODEX_TOOLS[o.tools],
+      ...(o.model ? ["-m", o.model] : []),
+      ...(o.resume ? [o.sessionId] : []), "-", // `-`: the prompt is on stdin
+    ],
+    stdin: withSchema, // --output-schema accepts only OpenAI-strict schemas
+    // The last agent_message is the answer. A top-level `error` can be a retry the turn
+    // survives, so turn.completed clears it; `error` items are config warnings.
+    parse: (out) => {
+      let final = "";
+      let error: string | null = null;
+      let completed = false;
+      let usage: Usage | null = null;
+      let sessionId: string | undefined;
+      for (const e of events(out)) {
+        const item = (e.item ?? {}) as Json;
+        if (e.type === "thread.started") sessionId = String(e.thread_id);
+        else if (e.type === "item.completed" && item.type === "agent_message") final = String(item.text ?? "");
+        else if (e.type === "error") error = String(e.message);
+        else if (e.type === "turn.failed") [error, completed] = [String((e.error as Json | undefined)?.message ?? "turn failed"), true];
+        else if (e.type === "turn.completed") {
+          const u = (e.usage ?? {}) as Json;
+          // input_tokens includes the cached ones; codex reports no cost.
+          [error, completed, usage] = [null, true, { input: num(u.input_tokens), output: num(u.output_tokens), cost: 0 }];
+        }
+      }
+      return { final, answer: final, error, usage, completed, sessionId };
+    },
+    render: (e) => {
+      const item = (e.item ?? {}) as Json;
+      if (e.type === "item.started" && item.type === "command_execution") return [tool("shell", { command: item.command })];
+      if (e.type === "item.completed" && item.type === "file_change") return [`→ edit ${((item.changes ?? []) as Json[]).map((c) => String(c.path)).join(" ")}`];
+      if (e.type === "item.completed" && item.type === "agent_message") return [String(item.text ?? "")];
+      return e.type === "turn.failed" ? [`✗ ${String((e.error as Json | undefined)?.message ?? "turn failed")}`] : [];
     },
   },
 } satisfies Record<string, Adapter>;
