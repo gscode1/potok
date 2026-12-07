@@ -753,7 +753,8 @@ test("opencode: last message on stdout, its session id, tokens and cost; permiss
 
 test("opencode --permission read: an allowlist of the file-reading tools, repo config off", T, async () => {
   const file = ocEnvFile();
-  const t = setup({ FAKE_STREAM: ocOk, FAKE_RUN: `env > ${file}` }, "opencode");
+  // An inherited 0 would turn the repo's config and plugins back on.
+  const t = setup({ FAKE_STREAM: ocOk, FAKE_RUN: `env > ${file}`, OPENCODE_CONFIG_PROJECT_DISABLE: "0" }, "opencode");
   assert.equal((await t.run("--permission", "read")).code, 0);
   const env = ocEnvOf(file);
   assert.deepEqual(ocPermission(env), { "*": "deny", read: "allow", glob: "allow", grep: "allow" });

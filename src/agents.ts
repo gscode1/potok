@@ -317,6 +317,7 @@ export const agents = {
     env: (o) => ({
       OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_CONFIG_DIR: join(o.dir, "opencode-config"),
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: OPENCODE_PERMISSION[o.tools] }),
+      // opencode 2.4.4 reads OPENCODE_CONFIG_PROJECT_DISABLE ?? OPENCODE_DISABLE_PROJECT_CONFIG: the first wins.
       ...(o.tools === "edit" ? {} : { OPENCODE_CONFIG_PROJECT_DISABLE: "1" }),
     }),
     // A background job can follow the last `step_finish stop`, and opencode waits for it before it exits.
