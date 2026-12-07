@@ -91,14 +91,9 @@ export function loadWorkflow(file: string): Workflow {
   for (const [k, v] of Object.entries(isObject(doc.inputs) ? doc.inputs : {})) {
     const at = `input ${k}`;
     if (!NAME.test(k)) errors.push(`${at}: name must match [a-z0-9_]+`);
-    if (!isObject(v) || Object.keys(v).some((f) => f !== "default" && f !== "required")) {
-      errors.push(`${at}: give { default: <value> } or { required: true }`);
-      continue;
-    }
-    if (v.default !== undefined && !isScalar(v.default)) errors.push(`${at}: default must be a single value`);
-    if (v.required !== undefined && typeof v.required !== "boolean") errors.push(`${at}: required must be true or false`);
-    if ((v.default === undefined) === (v.required !== true)) errors.push(`${at}: give either a default or required: true`);
-    inputs[k] = { default: v.default === undefined ? undefined : String(v.default), required: v.required === true };
+    const ok = isObject(v) && Object.keys(v).length === 1 && (isScalar(v.default) || v.required === true);
+    if (!ok) errors.push(`${at}: give either { default: <value> } or { required: true }`);
+    else inputs[k] = { default: v.default === undefined ? undefined : String(v.default), required: v.required === true };
   }
   if (!Array.isArray(doc.steps) || doc.steps.length === 0) errors.push("steps must be a non-empty list");
   const steps: Step[] = [];
