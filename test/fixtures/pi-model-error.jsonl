@@ -1,0 +1,3 @@
+{"type":"session","id":"01a2454b-fe24-77bc-ba66-d4c1e00cb891"}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Codex error: The 'nonexistent-9' model is not supported when using Codex with a ChatGPT account.","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"content":[]}}
+{"type":"agent_end"}

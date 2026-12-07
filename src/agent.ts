@@ -5,11 +5,11 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, wri
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, type AgentName, type Parsed } from "./agents.ts";
+import { agents, type AgentName, type Parsed, type Tools } from "./agents.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
-  "usage: potok agent --agent claude --prompt-file <file> [--model <m>] [--cwd <dir>] [--timeout 30m] [--dir <folder>]";
+  "usage: potok agent --agent claude|pi --prompt-file <file> [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--dir <folder>]";
 
 type ErrorKind = "agent_error" | "timeout" | "killed" | "spawn_error" | "internal";
 
@@ -18,6 +18,7 @@ interface Options {
   prompt: string;
   model?: string;
   cwd: string;
+  permission: Tools;
   timeout: string;
   timeoutMs: number;
   dir: string;
@@ -54,12 +55,14 @@ function parseOptions(args: string[]): Options {
       "prompt-file": { type: "string" },
       model: { type: "string" },
       cwd: { type: "string" },
+      permission: { type: "string", default: "edit" },
       timeout: { type: "string", default: "30m" },
       dir: { type: "string" },
     },
   });
   if (!v.agent || !Object.hasOwn(agents, v.agent)) throw new Error(`--agent must be one of: ${Object.keys(agents).join(", ")}`);
   if (!v["prompt-file"]) throw new Error("--prompt-file is required");
+  if (v.permission !== "edit" && v.permission !== "read") throw new Error("--permission must be edit or read");
   const cwd = resolve(v.cwd ?? ".");
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`--cwd ${cwd} is not a folder`);
   return {
@@ -67,6 +70,7 @@ function parseOptions(args: string[]): Options {
     prompt: readFileSync(v["prompt-file"], "utf8"),
     model: v.model,
     cwd,
+    permission: v.permission,
     timeout: v.timeout,
     timeoutMs: duration(v.timeout),
     dir: resolve(v.dir ?? join(homedir(), ".local", "state", "potok", "agent", runId())),
@@ -173,7 +177,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const outFile = join(o.dir, "out.jsonl");
     const out = openSync(outFile, "w", 0o600);
     const adapter = agents[o.agent];
-    const end = await run(adapter.argv({ sessionId, model: o.model }), adapter.stdin(o.prompt), o.cwd, out, o.timeoutMs);
+    const end = await run(adapter.argv({ sessionId, tools: o.permission, model: o.model }), adapter.stdin(o.prompt), o.cwd, out, o.timeoutMs);
     closeSync(out);
     const text = readFileSync(outFile, "utf8");
     let parsed: Parsed;

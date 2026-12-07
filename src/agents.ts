@@ -1,5 +1,5 @@
 // The agent adapter table: one plain entry per agent (design.md, Layer 1: Adapters).
-// from pi-projects src/agents.ts: the claude entry, without session resume and thinking.
+// from pi-projects src/agents.ts: the claude and pi entries, without thinking.
 
 export interface Usage {
   input: number;
@@ -14,8 +14,12 @@ export interface Parsed {
   completed: boolean; // the agent's own end event was seen
 }
 
+// edit: the agent's usual tools; read: only tools that read files, no shell (design.md, Permissions).
+export type Tools = "edit" | "read";
+
 export interface ArgvOptions {
   sessionId: string;
+  tools: Tools;
   model?: string;
 }
 
@@ -50,6 +54,7 @@ function events(out: string): Json[] {
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 const CLAUDE_TOOLS_DENIED = "Task,Agent,Monitor,CronCreate,CronDelete,ScheduleWakeup,RemoteTrigger";
+const CLAUDE_READ = "Read,Grep,Glob";
 
 export const agents = {
   claude: {
@@ -58,7 +63,9 @@ export const agents = {
       process.env.POTOK_CLAUDE_BIN || "claude", "-p", "--output-format", "stream-json", "--verbose",
       "--strict-mcp-config", "--setting-sources", "project,local",
       "--permission-mode", "dontAsk",
-      "--allowedTools", "Bash,Read,Grep,Glob,Edit(./**),Write(./**)",
+      ...(o.tools === "read"
+        ? ["--tools", CLAUDE_READ, "--allowedTools", CLAUDE_READ]
+        : ["--allowedTools", "Bash,Read,Grep,Glob,Edit(./**),Write(./**)"]),
       "--disallowedTools", CLAUDE_TOOLS_DENIED,
       ...(o.model ? ["--model", o.model] : []),
       "--session-id", o.sessionId,
@@ -88,6 +95,39 @@ export const agents = {
       const texts = results.map((r) => String(r.result ?? "")).filter(Boolean);
       if (denied.length) texts.push(`(permission denied: ${[...new Set(denied)].join(", ")})`);
       return { final: texts.join("\n\n"), error: errors.length ? errors.join("; ") : null, usage: results.length ? usage : null, completed: results.length > 0 };
+    },
+  },
+  pi: {
+    // pi creates the session with this id if it is missing, per cwd. It reads a piped stdin as the prompt.
+    argv: (o) => [
+      process.env.POTOK_PI_BIN || "pi", "-p", "--mode", "json", "--no-extensions", // built-in MCP is an extension too
+      ...(o.tools === "read" ? ["--tools", "read,grep,find,ls"] : []),
+      ...(o.model ? ["--model", o.model] : []),
+      "--session-id", o.sessionId,
+    ],
+    stdin: protect,
+    // The last assistant message is the answer; pi exits 0 on a model error.
+    parse: (out) => {
+      let final = "";
+      let error: string | null = null;
+      let completed = false;
+      const usage: Usage = { input: 0, output: 0, cost: 0 };
+      for (const e of events(out)) {
+        if (e.type === "agent_end") completed = true;
+        const m = e.message as Json | undefined;
+        if (e.type !== "message_end" || m?.role !== "assistant") continue;
+        const u = (m.usage ?? {}) as Json;
+        usage.input += num(u.input) + num(u.cacheRead) + num(u.cacheWrite);
+        usage.output += num(u.output);
+        usage.cost += num((u.cost as Json | undefined)?.total);
+        const text = ((m.content ?? []) as Json[]).filter((c) => c.type === "text").map((c) => String(c.text)).join("");
+        if (text) final = text;
+        // As pi's own print mode: aborted is a failure and length means the answer was cut off.
+        const stop = m.stopReason;
+        error = stop === "error" || stop === "aborted" ? String(m.errorMessage ?? `request ${stop}`)
+          : stop === "length" ? "response truncated: output token limit reached" : null;
+      }
+      return { final, error, usage, completed };
     },
   },
 } satisfies Record<string, Adapter>;

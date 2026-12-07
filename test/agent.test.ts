@@ -7,9 +7,13 @@ import { test } from "node:test";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 const fixture = (name: string) => new URL(`fixtures/${name}`, import.meta.url).pathname;
-const fake = fixture("fake-claude.mjs");
+const fake = fixture("fake-agent.mjs");
 const okStream = fixture("claude-ok.jsonl");
 const badModelStream = fixture("claude-bad-model.jsonl");
+// Recorded from real pi calls in pi-projects (test/fixtures), copied unchanged.
+const piOk = fixture("pi-ok.jsonl");
+const piKilled = fixture("pi-killed.jsonl");
+const piModelError = fixture("pi-model-error.jsonl");
 
 interface Result {
   status: string;
@@ -22,14 +26,14 @@ interface Result {
 }
 
 // Each test gets its own HOME, so the default folder never touches the real ~/.local/state/potok.
-function setup(env: Record<string, string> = {}) {
+function setup(env: Record<string, string> = {}, agent = "claude") {
   const tmp = mkdtempSync(join(tmpdir(), "potok-agent-"));
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), ...env };
   const start = (...extra: string[]) => {
-    const child = spawn(process.execPath, [cli, "agent", "--agent", "claude", "--prompt-file", promptFile, "--dir", dir, ...extra], { env: fullEnv });
+    const child = spawn(process.execPath, [cli, "agent", "--agent", agent, "--prompt-file", promptFile, "--dir", dir, ...extra], { env: fullEnv });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (b: Buffer) => (stdout += b));
@@ -210,9 +214,65 @@ test("a kill after the success event keeps the success", T, async () => {
 
 test("bad usage exits 2", T, async () => {
   const s = setup();
-  for (const args of [["--agent", "nope"], ["--timeout", "soon"], ["--cwd", join(s.tmp, "missing")], ["--bogus"]]) {
+  for (const args of [["--agent", "nope"], ["--timeout", "soon"], ["--permission", "all"], ["--cwd", join(s.tmp, "missing")], ["--bogus"]]) {
     const r = await s.run(...args);
     assert.equal(r.code, 2, args.join(" "));
     assert.match(r.stderr, /usage: potok agent/);
   }
+});
+
+test("claude --permission read: only read tools, no shell", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream });
+  assert.equal((await s.run("--permission", "read")).code, 0);
+  const argv = s.argv();
+  assert.equal(argv[argv.indexOf("--tools") + 1], "Read,Grep,Glob");
+  assert.equal(argv[argv.indexOf("--allowedTools") + 1], "Read,Grep,Glob");
+  const edit = setup({ FAKE_STREAM: okStream });
+  assert.equal((await edit.run()).code, 0);
+  assert.ok(!edit.argv().includes("--tools"));
+  assert.match(edit.argv()[edit.argv().indexOf("--allowedTools") + 1]!, /Bash/);
+});
+
+test("pi: last assistant message on stdout, prompt on stdin", T, async () => {
+  const s = setup({ FAKE_STREAM: piOk }, "pi");
+  const r = await s.run("--model", "openai-codex/gpt-5.5-mini");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "PELICAN-7\n");
+  const res = s.result();
+  assert.equal(res.status, "ok");
+  assert.deepEqual(res.tokens, { input: 185 + 2560, output: 9 });
+  assert.equal(res.cost, 0.00099);
+  const argv = s.argv();
+  assert.deepEqual(argv.slice(0, 3), ["-p", "--mode", "json"]);
+  assert.equal(argv[argv.indexOf("--session-id") + 1], res.session_id);
+  assert.equal(argv[argv.indexOf("--model") + 1], "openai-codex/gpt-5.5-mini");
+  assert.ok(!argv.includes("--tools"));
+  assert.equal(s.stdin(), " /say done");
+});
+
+test("pi --permission read: read tools only", T, async () => {
+  const s = setup({ FAKE_STREAM: piOk }, "pi");
+  assert.equal((await s.run("--permission", "read")).code, 0);
+  const argv = s.argv();
+  assert.equal(argv[argv.indexOf("--tools") + 1], "read,grep,find,ls");
+});
+
+test("pi: a model error fails although pi exits 0", T, async () => {
+  const s = setup({ FAKE_STREAM: piModelError, FAKE_EXIT: "0" }, "pi");
+  const r = await s.run();
+  assert.equal(r.code, 1);
+  assert.equal(s.result().error, "agent_error");
+  assert.match(s.result().message, /nonexistent-9/);
+});
+
+test("pi: a cut-off answer or no agent_end fails", T, async () => {
+  const ok = readFileSync(piOk, "utf8").trim().split("\n");
+  const cut = ok[1]!.replace('"stopReason":"stop"', '"stopReason":"length"');
+  const s = setup({ FAKE_STREAM: streamFile([ok[0]!, cut, ok[2]!]) }, "pi");
+  assert.equal((await s.run()).code, 1);
+  assert.match(s.result().message, /truncated/);
+  const k = setup({ FAKE_STREAM: piKilled }, "pi");
+  assert.equal((await k.run()).code, 1);
+  assert.equal(k.result().error, "agent_error");
+  assert.match(k.result().message, /pi ended without a final event \(exit 0\)/);
 });

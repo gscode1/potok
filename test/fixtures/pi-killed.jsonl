@@ -1,0 +1,2 @@
+{"type":"session","id":"pp-spike-0002"}
+{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","errorMessage":null,"usage":{"input":322,"output":63,"cacheRead":2560,"cacheWrite":0,"reasoning":32,"totalTokens":2945,"cost":{"input":0.0006439999999999999,"output":0.000756,"cacheRead":0.0005120000000000001,"cacheWrite":0,"total":0.001912,"totalFromProvider":false}},"content":[{"type":"toolCall","name":"bash"}]}}

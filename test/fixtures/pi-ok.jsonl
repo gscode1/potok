@@ -1,0 +1,3 @@
+{"type":"session","id":"pp-spike-0002"}
+{"type":"message_end","message":{"role":"assistant","stopReason":"stop","errorMessage":null,"usage":{"input":185,"output":9,"cacheRead":2560,"cacheWrite":0,"reasoning":0,"totalTokens":2754,"cost":{"input":0.00037,"output":0.000108,"cacheRead":0.0005120000000000001,"cacheWrite":0,"total":0.00099,"totalFromProvider":false}},"content":[{"type":"text","text":"PELICAN-7"}]}}
+{"type":"agent_end"}
