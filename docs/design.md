@@ -4,7 +4,7 @@ Dec 7, 2026
 
 ## Summary
 
-Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,600 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another.
+Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,700 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another.
 
 - **Goal:** workflows that a coding agent can write on request, and that run when you or an agent start them, or on a schedule through pi-tick, and that can be diagnosed when they fail.
 - **Two ways to run, equally supported:** any coding agent (via SKILL.md: `potok list`, `potok run --detach`, `potok show`), and pi-tick on a schedule.
@@ -25,7 +25,7 @@ No existing tool handles agent CLIs correctly, and the closest one, Dagu, would 
 | [pi-taskflow](https://github.com/heggria/taskflow) (81★) | DAG with 12 phase types, many agents | About 122k lines; rejected as over-engineered |
 | Pi workflow packages ([pi-subagents](https://github.com/nicobailon/pi-subagents), [pi-extensible-workflows](https://github.com/vekexasia/pi-extensible-workflows)) | JS-scripted workflows | Pi only; schedules last only while a Pi session is open |
 | [agent-workflow-sdk](https://github.com/dankosorkin/agent-workflow-sdk) (0★) | Python graph, checkpoints | No shell steps in its declarative format, no CLI to run a workflow |
-| **potok (chosen)** | Exactly the needed parts, pi-projects adapters | About 1,600 lines to write and maintain |
+| **potok (chosen)** | Exactly the needed parts, pi-projects adapters | About 1,700 lines to write and maintain |
 
 What would reopen the question: needing a web UI, approvals or many hosts; the runner passing about 2,000 lines; or resume and parallel steps proving hard to get right. Dagu's runner could then be used with `potok agent` as a custom harness, and layer 1 carries over unchanged.
 
@@ -318,14 +318,14 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 | `list`, `validate`, `run [--dry-run] [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
 | npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
 
-Size: about 1,600 lines, tests not counted (raised from 1,500 by the operator on 2026-12-07 for the bug-hunt fixes). About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
+Size: about 1,700 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1). About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
 
 ### Risks
 
 | Risk | Mitigation |
 | --- | --- |
 | Success detection, re-ask or tree kill fail under launchd in a pi-tick worktree (PATH, login, detached HEAD) | Next step 1 tests exactly this before the runner exists |
-| The runner grows into another taskflow | Cap at about 1,600 lines; every new field needs a real workflow that cannot be written without it |
+| The runner grows into another taskflow | Cap at about 1,700 lines; every new field needs a real workflow that cannot be written without it |
 | Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared module later fixes it once for all tools |
 | `potok` or agents not on `PATH` under launchd | `spawn_error` in the summary; `pi-tick doctor` does not check that `potok` is on `PATH`, so step 1 covers it |
 | A detached run dies with its agent's session | It is a separate process group and outlives the agent's shell; `potok show` reports `lost` if it dies |

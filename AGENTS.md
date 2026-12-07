@@ -10,7 +10,7 @@ Status: in progress: `potok agent` and the runner (`run`, `run --detach`, `list`
 
 ## Keep it small
 
-- Size budget: about 1,600 lines of source, tests not counted (`docs/design.md`, Scope, risks and next steps > Version 1). Exceeding it needs an explicit operator decision.
+- Size budget: about 1,700 lines of source, tests not counted (`docs/design.md`, Scope, risks and next steps > Version 1). Exceeding it needs an explicit operator decision.
 - Every new workflow field, command, error kind or state needs a real workflow that cannot be written without it. Before adding one, ask whether a sentence in SKILL.md would do.
 - One design page. No separate decision log, no multi-round adversarial reviews.
 - No abstraction with only one implementation. Agent adapters are a plain table, one entry per agent.
