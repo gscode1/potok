@@ -116,7 +116,8 @@ test("model error: is_error decides, whatever the exit code", T, async () => {
     const res = s.result();
     assert.equal(res.status, "failed");
     assert.equal(res.error, "agent_error");
-    assert.match(res.message, /issue with the selected model/);
+    assert.match(res.message, /^There's an issue with the selected model/);
+    assert.match(r.stderr, /agent_error: There's an issue.*\n$/);
     assert.equal(JSON.parse(readFileSync(join(s.dir, "output.json"), "utf8")), null);
   }
 });

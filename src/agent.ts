@@ -190,7 +190,8 @@ export async function agentCommand(args: string[]): Promise<number> {
       tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null,
     }));
     if (error) {
-      console.error(`potok agent: ${error}: ${message}\npotok agent: files in ${o.dir}`);
+      // Last, because pi-tick keeps the last output line as the run's error.
+      console.error(`potok agent: files in ${o.dir}\npotok agent: ${error}: ${message}`);
       return 1;
     }
     process.stdout.write(parsed.final.endsWith("\n") ? parsed.final : `${parsed.final}\n`);

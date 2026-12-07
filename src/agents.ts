@@ -78,7 +78,10 @@ export const agents = {
         usage.output += num(u.output_tokens);
         // total_cost_usd is cumulative over the session; this run's is per model.
         for (const m of Object.values((r.model_usage_since_last_result ?? {}) as Record<string, Json>)) usage.cost += num(m.costUSD);
-        if (r.is_error || (r.subtype && r.subtype !== "success")) errors.push(`${r.subtype}: ${[r.result, ...((r.errors ?? []) as unknown[])].filter(Boolean).join("; ")}`.trim());
+        if (r.is_error || (r.subtype && r.subtype !== "success")) {
+          const why = [r.result, ...((r.errors ?? []) as unknown[])].filter(Boolean).join("; ");
+          errors.push(r.subtype && r.subtype !== "success" ? `${r.subtype}: ${why}`.trim() : why || "is_error");
+        }
         for (const d of (r.permission_denials ?? []) as Json[]) denied.push(String(d.tool_name));
       }
       // Refused tools are worth surfacing but are not a failure of the turn.
