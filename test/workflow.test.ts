@@ -118,6 +118,24 @@ test("a field of a step without output_schema is not checked", T, () => {
   assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    if: steps.a.output.x == 1\n    run: echo\n"), []);
 });
 
+test("only inputs. and steps. are templates; output fields may be camelCase or kebab-case", T, () => {
+  const wf = loadWorkflow(write(`
+name: t
+steps:
+  - id: a
+    run: echo
+    output_schema: { type: object, properties: { prUrl: { type: string }, is-ok: { type: boolean } } }
+  - id: b
+    if: steps.a.output.is-ok == true
+    agent: claude
+    prompt: "{{ name }} {% if x %} {{steps.a.output.prUrl}}"
+`));
+  assert.deepEqual(wf.steps[1]!.if, { ref: "steps.a.output.is-ok", op: "==", value: "true" });
+  const v: Values = { inputs: {}, steps: { a: { status: "ok", output: { prUrl: "http://x", "is-ok": true }, dir: "/d/a" } } };
+  assert.equal(render(wf.steps[1]!.prompt!, v), "{{ name }} {% if x %} http://x");
+  assert.equal(holds(wf.steps[1]!.if!, v), true);
+});
+
 test("prompt_file is read relative to the workflow file", T, () => {
   const file = write("name: p\nsteps:\n  - id: a\n    agent: pi\n    prompt_file: prompts/a.md\n", { "prompts/a.md": "hello {{steps.x.dir}}" });
   try {

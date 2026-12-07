@@ -96,7 +96,7 @@ Shell steps never see `{{…}}`; they read environment variables, usually with `
 - `$POTOK_INPUT_<NAME>`, `$POTOK_STEP_<ID>_STATUS`, `$POTOK_STEP_<ID>_OUTPUT` (path to its `output.json`), `$POTOK_STEP_<ID>_DIR`, names upper-cased.
 - Every step inherits potok's environment, so `GH_TOKEN` and agent logins work. There are no secret inputs; pass secrets through the environment.
 
-Prompts take `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects render as JSON; a skipped or failed step's values render empty. For long data, point the agent at a file (`{{steps.commits.dir}}/output.json`) instead of pasting it. Give an agent step an `output_schema` whenever a later step reads its fields; `potok validate` then checks every `output.<field>` reference.
+Prompts take `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects render as JSON; a skipped or failed step's values render empty. Other `{{ … }}`, such as Jinja or Go templates, stay as written; field names may be camelCase. For long data, point the agent at a file (`{{steps.commits.dir}}/output.json`) instead of pasting it. Give an agent step an `output_schema` whenever a later step reads its fields; `potok validate` then checks every `output.<field>` reference.
 
 An agent step's output is its validated JSON, or without a schema its final message as a JSON string. A skipped or failed step's output is `null`.
 

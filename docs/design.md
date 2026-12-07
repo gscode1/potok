@@ -152,7 +152,7 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 - Shell steps read earlier steps through `POTOK_INPUT_<NAME>`, `POTOK_STEP_<ID>_STATUS`, `POTOK_STEP_<ID>_OUTPUT` (path to `output.json`) and `POTOK_STEP_<ID>_DIR`, usually with `jq`.
 - Every step inherits `potok`'s environment, so tokens such as `GH_TOKEN` come from there. The environment is never written to disk.
 - Prompts use `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects and arrays render as JSON; values of skipped or failed steps render empty.
-- `{{` and `}}` around anything but such a reference, like Go's `{{ .Foo }}`, stay as written.
+- Only `{{inputs.…}}` and `{{steps.…}}` are templates; other braces, like Go's `{{ .Foo }}` or Jinja's `{{ name }}`, stay as written. Output field names may use letters of either case, digits, `_` and `-` (`{{steps.pr.output.prUrl}}`).
 - `potok validate` checks every reference: the step exists and is above, and, if it has an `output_schema`, declares the field there. Unknown fields in the file are errors.
 
 ### Status rules

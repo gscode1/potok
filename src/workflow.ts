@@ -55,9 +55,9 @@ const NAME = /^[a-z0-9_]+$/;
 const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
 const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error"];
 const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
-// Only `{{ a.b.c }}` is a template; other braces, such as Go's `{{ .Foo }}`, stay as written.
-const TEMPLATE = /\{\{\s*([a-z0-9_.]+)\s*\}\}/g;
-const COND = /^\s*([a-z0-9_.]+)\s*(==|!=)\s*(.*?)\s*$/;
+// Only `{{ inputs.… }}` and `{{ steps.… }}` are templates: Go's `{{ .Foo }}` or Jinja's `{{ x }}` stay as written.
+const TEMPLATE = /\{\{\s*((?:inputs|steps)\.[\w.-]+)\s*\}\}/g;
+const COND = /^\s*([\w.-]+)\s*(==|!=)\s*(.*?)\s*$/;
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
