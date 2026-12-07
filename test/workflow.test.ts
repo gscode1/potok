@@ -65,12 +65,15 @@ steps:
   - id: c
     run: echo
     agent: claude
+  - id: d
+    run: echo
+    output_schema: { type: objekt }
 `);
   for (const want of [
     /^unknown field "extra"$/, /^name is required/, /^input x: give either a default/,
     /^step a: model is for agent steps only$/, /^step a: unknown field "iff"$/, /^step a: id is used twice$/,
     /^step a: agent must be one of: claude, pi$/, /^step a: give either prompt or prompt_file$/,
-    /^step a: attempts must be/, /^step a: bad duration: 5 minutes/, /^step c: give either run or agent$/,
+    /^step a: attempts must be/, /^step a: bad duration: 5 minutes/, /^step c: give either run or agent$/, /^step d: output_schema: schema is invalid/,
   ]) assert.ok(e.some((l) => want.test(l)), `missing ${want} in:\n${e.join("\n")}`);
 });
 

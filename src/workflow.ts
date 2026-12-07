@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { duration } from "./agent.ts";
 import { agents, type AgentName, type Tools } from "./agents.ts";
+import { compileSchema } from "./output.ts";
 
 export interface Cond {
   ref: string;
@@ -151,6 +152,13 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
   if (permission !== "edit" && permission !== "read") err("permission must be edit or read");
   const schema = raw.output_schema;
   if (schema !== undefined && !isObject(schema)) err("output_schema must be a JSON Schema mapping");
+  else if (schema !== undefined) {
+    try {
+      compileSchema(schema);
+    } catch (e) {
+      err(`output_schema: ${(e as Error).message}`);
+    }
+  }
   const attempts = raw.attempts ?? 1;
   if (!Number.isInteger(attempts) || (attempts as number) < 1) err("attempts must be a whole number of at least 1");
   const timeout = text("timeout") ?? "30m";
