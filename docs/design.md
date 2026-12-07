@@ -163,7 +163,9 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 
 ### Parallel steps (v1.1)
 
-A step without `depends_on` waits for all steps above it, so v1 files keep working. `depends_on: [a, b]` waits only for those steps, which must be above it, so cycles cannot happen; `depends_on: []` starts at once. Up to 4 steps run at a time. A step runs once each dependency is `ok`, `skipped`, or failed with `continue_on_error`. Steps running side by side share one checkout, so `potok validate` warns when more than one of them can edit (an agent with `permission: edit` or any shell step).
+A step without `depends_on` waits for all steps above it, so v1 files keep working. `depends_on: [a, b]` waits only for those steps, which must be above it, so cycles cannot happen; `depends_on: []` starts at once. Up to 4 steps run at a time. A step runs once each dependency is `ok`, `skipped`, or failed with `continue_on_error`. Steps running side by side share one checkout, so `potok validate` warns when more than one of them can edit (an agent with `permission: edit` or any shell step) without `isolate: worktree`.
+
+`isolate: worktree` gives a step its own checkout. potok runs `git worktree add --detach` at the run's starting commit into `wt/` in the step's folder, runs the step there (`cwd` is relative to it), and records the worktree path and its final commit in the step's `step_end` event. Combining the work is a later step's job, a shell `git merge` or an agent step that compares `{{steps.<id>.dir}}/wt`; potok never merges. The worktree is removed when the run ends, except for a failed step's, which stays for diagnosis. The motivating workflow: two agents try competing fixes side by side and a third picks one.
 
 ## Reliability
 
@@ -294,7 +296,7 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 
 ### Later
 
-- **v1.1:** parallel steps with `depends_on`.
+- **v1.1:** parallel steps with `depends_on`, and `isolate: worktree` for steps that edit side by side.
 - **Resume:** `potok resume <run-id>`, following the notes under Reruns.
 - **Shared agent module:** `potok agent`'s adapters and process helpers become one module for pi-tick, pi-projects and `potok`. Building the command line stays in each tool, because sessions, permissions and tool lists differ.
 - **More adapters:** codex, agy and opencode, as listed in Layer 1.
@@ -332,6 +334,6 @@ Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built f
 - [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
 - [ ] SKILL.md, with the review's example workflows as test cases
 - [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
-- [ ] v1.1: `depends_on` and parallel steps
+- [ ] v1.1: `depends_on`, parallel steps and `isolate: worktree`
 - [ ] Resume, then codex, agy and opencode adapters
 - [ ] Extract the shared agent module
