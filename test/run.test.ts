@@ -188,6 +188,8 @@ steps:
 `);
   const first = start(s, "--input", "hang=yes");
   const pid = await grandchild(s);
+  // The step can start its grandchild before its step_start event is written.
+  await waitFor("step_start", () => events(runDirs(s.home)[0]!).some((e) => e.type === "step_start"));
   first.child.kill("SIGKILL");
   await first.done;
   const [lostRun] = runDirs(s.home);
