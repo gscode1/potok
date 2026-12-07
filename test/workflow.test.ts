@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { holds, Invalid, loadWorkflow, render, type Values, worstCaseMs } from "../src/workflow.ts";
+import { fixture, potok, tempDir } from "./helpers.ts";
+
+const T = { timeout: 15_000 };
+
+function write(yaml: string, files: Record<string, string> = {}): string {
+  const dir = tempDir();
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  writeFileSync(join(dir, "wf.yaml"), yaml);
+  return join(dir, "wf.yaml");
+}
+
+function errors(yaml: string): string[] {
+  try {
+    loadWorkflow(write(yaml));
+  } catch (err) {
+    assert.ok(err instanceof Invalid, String(err));
+    return err.errors;
+  }
+  return [];
+}
+
+test("the design example is valid, with the design's worst case", T, () => {
+  const wf = loadWorkflow(fixture("workflows/fix_tests.yaml"));
+  assert.deepEqual(wf.steps.map((s) => s.id), ["test", "fix", "report"]);
+  assert.match(wf.steps[1]!.prompt!, /\{\{steps\.test\.dir\}\}/);
+  assert.equal(worstCaseMs(wf), 131 * 60_000);
+  const r = potok(["validate", fixture("workflows/fix_tests.yaml")], { home: tempDir() });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "potok: fix_tests valid · 3 steps · worst case 2h11m");
+});
+
+test("review examples: sequential ones are valid, depends_on is refused", T, () => {
+  loadWorkflow(fixture("workflows/release_notes.yaml"));
+  loadWorkflow(fixture("workflows/nightly_fix_tests.yaml"));
+  const r = potok(["validate", fixture("workflows/pr_review.yaml")], { home: tempDir() });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /step review_security: depends_on \(parallel steps\) comes in v1\.1/);
+});
+
+test("lists every problem", T, () => {
+  const e = errors(`
+name: Bad-Name
+extra: 1
+inputs:
+  x: {}
+steps:
+  - id: a
+    run: echo
+    model: sonnet
+    iff: x
+  - id: a
+    agent: codex
+    prompt: hi
+    prompt_file: p.md
+    attempts: 0
+    timeout: 5 minutes
+  - id: c
+    run: echo
+    agent: claude
+`);
+  for (const want of [
+    /^unknown field "extra"$/, /^name is required/, /^input x: give either a default/,
+    /^step a: model is for agent steps only$/, /^step a: unknown field "iff"$/, /^step a: id is used twice$/,
+    /^step a: agent must be one of: claude, pi$/, /^step a: give either prompt or prompt_file$/,
+    /^step a: attempts must be/, /^step a: bad duration: 5 minutes/, /^step c: give either run or agent$/,
+  ]) assert.ok(e.some((l) => want.test(l)), `missing ${want} in:\n${e.join("\n")}`);
+});
+
+test("references must point at inputs and steps above, and declared fields", T, () => {
+  const e = errors(`
+name: refs
+inputs:
+  x: { default: 1 }
+steps:
+  - id: a
+    run: echo
+    output_schema: { type: object, properties: { ok: { type: string } } }
+  - id: b
+    agent: claude
+    prompt: "{{inputs.x}} {{inputs.y}} {{steps.a.output.ok}} {{steps.a.output.nope}} {{steps.c.dir}} {{steps.a.status}} {{ .Go }}"
+  - id: c
+    if: steps.b.status == done
+    run: echo
+  - id: d
+    if: steps.zz.output.x == 1
+    run: echo
+  - id: e
+    if: just text
+    run: echo
+`);
+  assert.deepEqual(e, [
+    "step b: prompt inputs.y: no input y",
+    "step b: prompt steps.a.output.nope: step a's output_schema has no property nope",
+    "step b: prompt steps.c.dir: no step c above this one",
+    "step b: prompt steps.a.status: use inputs.<name> or steps.<id>.{output,output.<field>,dir}",
+    'step c: if compares a status with "done"; a status is ok, failed or skipped',
+    "step d: if steps.zz.output.x: no step zz above this one",
+    'step e: if must be "<ref> == <value>" or "<ref> != <value>", not "just text"',
+  ]);
+});
+
+test("a field of a step without output_schema is not checked", T, () => {
+  assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    if: steps.a.output.x == 1\n    run: echo\n"), []);
+});
+
+test("prompt_file is read relative to the workflow file", T, () => {
+  const file = write("name: p\nsteps:\n  - id: a\n    agent: pi\n    prompt_file: prompts/a.md\n", { "prompts/a.md": "hello {{steps.x.dir}}" });
+  try {
+    loadWorkflow(file);
+    assert.fail("expected Invalid");
+  } catch (err) {
+    assert.deepEqual((err as Invalid).errors, ["step a: prompt steps.x.dir: no step x above this one"]);
+  }
+});
+
+test("YAML errors are reported, not thrown", T, () => {
+  const r = potok(["validate", write("name: x\nsteps:\n  - id: a\n    run: echo a: b\n")], { home: tempDir() });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /line 4/);
+});
+
+test("render and holds: text, JSON, missing values", T, () => {
+  const v: Values = {
+    inputs: { t: "src" },
+    steps: {
+      a: { status: "ok", output: { n: 3, b: true, s: "x", o: { k: 1 } }, dir: "/d/a" },
+      f: { status: "failed", output: null, dir: "/d/f" },
+      k: { status: "skipped", output: null, dir: "/d/k" },
+    },
+  };
+  assert.equal(render("{{inputs.t}} {{ steps.a.output.n }} {{steps.a.output.o}} {{steps.a.output.s}} [{{steps.f.output}}] {{steps.k.dir}} {{ .Go }}", v),
+    'src 3 {"k":1} x [] /d/k {{ .Go }}');
+  const c = (ref: string, op: "==" | "!=", value: string) => holds({ ref, op, value }, v);
+  assert.equal(c("steps.a.output.b", "==", "true"), true);
+  assert.equal(c("steps.a.output.n", "!=", "3"), false);
+  assert.equal(c("steps.k.status", "==", "skipped"), true);
+  assert.equal(c("inputs.t", "!=", "api"), true);
+  // No value: false for both operators; use .status for skipped or failed steps.
+  assert.equal(c("steps.k.output.n", "!=", "3"), false);
+  assert.equal(c("steps.k.output.n", "==", "3"), false);
+  assert.equal(c("steps.a.output.zz", "!=", "1"), false);
+});
+
+test("if strips one pair of quotes, so empty text can be compared", T, () => {
+  const wf = loadWorkflow(write(`name: q\ninputs:\n  t: { default: "" }\nsteps:\n  - id: a\n    if: inputs.t == ""\n    run: echo\n`));
+  assert.deepEqual(wf.steps[0]!.if, { ref: "inputs.t", op: "==", value: "" });
+  assert.equal(holds(wf.steps[0]!.if!, { inputs: { t: "" }, steps: {} }), true);
+});
+
+test("warns about attempts on an editing agent step without verify", T, () => {
+  const r = potok(["validate", write("name: w\nsteps:\n  - id: a\n    agent: claude\n    prompt: x\n    attempts: 2\n")], { home: tempDir() });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /warning: step a: attempts > 1/);
+});

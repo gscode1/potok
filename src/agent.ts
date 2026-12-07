@@ -36,7 +36,7 @@ interface Ending {
 
 const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 
-function duration(s: string): number {
+export function duration(s: string): number {
   const m = /^(\d+)(ms|s|m|h)$/.exec(s);
   if (!m || Number(m[1]) === 0) throw new Error(`bad duration: ${s} (use e.g. 90s, 30m, 2h)`);
   return Number(m[1]) * UNITS[m[2]!]!;

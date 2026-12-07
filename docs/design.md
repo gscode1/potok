@@ -134,10 +134,10 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 | `run` | Shell command (`/bin/sh -c`). Never templated. Use `run: \|` for multi-line commands or ones containing `: `, which plain YAML rejects |
 | `agent` + `prompt` or `prompt_file` | Runs `potok agent`. Only prompts are templated; paths are relative to the workflow file |
 | `model`, `cwd`, `permission` | Passed to `potok agent`; `cwd` is relative to the repo root, which is the default |
-| `output_schema` | Agent steps: JSON Schema for the output |
+| `output_schema` | JSON Schema for the output. Agent steps pass it to `potok agent`; a shell step's output is checked against it after the run (`schema_invalid`, no re-ask) |
 | `verify` | Agent steps: a shell check run after each attempt, in the step's `cwd`, with the step's `timeout`. A non-zero exit is a failed attempt |
 | `attempts` | Total runs of the step, default 1. Each attempt is a fresh session with its own `attempt-<n>/` folder. From attempt 2 the prompt ends with a fixed section "Previous attempt failed" holding the error and the last 4 KB of verify output. Use more than 1 on editing steps only with `verify`, and never on steps that post or publish |
-| `if` | One comparison, `<ref> == <value>` or `!=`. `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>` for a step above. Compared as text; JSON values as their JSON text (`true`, `3`) |
+| `if` | One comparison, `<ref> == <value>` or `!=`. `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>` for a step above. Compared as text; JSON values as their JSON text (`true`, `3`). One pair of quotes around the value is dropped, so `== ""` compares with empty text |
 | `timeout` | Per attempt, like `20m`; default 30m |
 | `idle_timeout` | Agent steps only; default off |
 | `continue_on_error` | Later steps still run when this one fails |
@@ -152,12 +152,13 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 - Shell steps read earlier steps through `POTOK_INPUT_<NAME>`, `POTOK_STEP_<ID>_STATUS`, `POTOK_STEP_<ID>_OUTPUT` (path to `output.json`) and `POTOK_STEP_<ID>_DIR`, usually with `jq`.
 - Every step inherits `potok`'s environment, so tokens such as `GH_TOKEN` come from there. The environment is never written to disk.
 - Prompts use `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects and arrays render as JSON; values of skipped or failed steps render empty.
-- `potok validate` checks every reference: the step exists, is above, and declares the field in its `output_schema`.
+- `{{` and `}}` around anything but such a reference, like Go's `{{ .Foo }}`, stay as written.
+- `potok validate` checks every reference: the step exists and is above, and, if it has an `output_schema`, declares the field there. Unknown fields in the file are errors.
 
 ### Status rules
 
 - A step ends `ok`, `failed` or `skipped`.
-- A step whose `if` is false is skipped. A comparison on `status` works on any step (`steps.fix.status == skipped`); one on the output of a skipped or failed step is false.
+- A step whose `if` is false is skipped. A comparison on `status` works on any step (`steps.fix.status == skipped`); one on a value that is missing (the output of a skipped or failed step, or a field the output lacks) is false, for `!=` as for `==`. Use `.status` for skipped or failed steps.
 - After a failed step, all later steps are skipped and the run is `failed`, unless the step has `continue_on_error`: then later steps run and the run ends `ok_with_errors`.
 
 ### Parallel steps (v1.1)
