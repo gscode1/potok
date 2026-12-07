@@ -1,0 +1,279 @@
+// A workflow file: loading, checks, `if` and prompt templates (design.md, Layer 2).
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { parse } from "yaml";
+import { duration } from "./agent.ts";
+import { agents, type AgentName, type Tools } from "./agents.ts";
+import { compileSchema } from "./output.ts";
+
+export interface Cond {
+  ref: string;
+  op: "==" | "!=";
+  value: string;
+}
+
+export interface Step {
+  n: number; // 1-based position, for the step folder
+  id: string;
+  run?: string;
+  agent?: AgentName;
+  prompt?: string; // prompt_file is read at load time
+  model?: string;
+  cwd?: string;
+  permission: Tools;
+  schema?: Record<string, unknown>;
+  verify?: string;
+  attempts: number;
+  if?: Cond;
+  timeout: string;
+  timeoutMs: number;
+  idleTimeout?: string;
+  continueOnError: boolean;
+}
+
+export interface Workflow {
+  name: string;
+  description: string;
+  file: string;
+  inputs: Record<string, { default?: string; required: boolean }>;
+  steps: Step[];
+}
+
+// What a step left for the steps below it.
+export interface Done {
+  status: "ok" | "failed" | "skipped";
+  output: unknown;
+  dir: string;
+}
+
+export interface Values {
+  inputs: Record<string, string>;
+  steps: Record<string, Done>;
+}
+
+const NAME = /^[a-z0-9_]+$/;
+const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
+const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error"];
+const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
+// Only `{{ a.b.c }}` is a template; other braces, such as Go's `{{ .Foo }}`, stay as written.
+const TEMPLATE = /\{\{\s*([a-z0-9_.]+)\s*\}\}/g;
+const COND = /^\s*([a-z0-9_.]+)\s*(==|!=)\s*(.*?)\s*$/;
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const isScalar = (v: unknown) => ["string", "number", "boolean"].includes(typeof v);
+
+export class Invalid extends Error {
+  errors: string[];
+  constructor(errors: string[]) {
+    super(errors.join("\n"));
+    this.errors = errors;
+  }
+}
+
+// Throws Invalid with every problem found, so one `potok validate` lists them all.
+export function loadWorkflow(file: string): Workflow {
+  file = resolve(file);
+  let doc: unknown;
+  try {
+    doc = parse(readFileSync(file, "utf8"), { uniqueKeys: true });
+  } catch (err) {
+    throw new Invalid([(err as Error).message]);
+  }
+  const errors: string[] = [];
+  if (!isObject(doc)) throw new Invalid(["the file is not a YAML mapping"]);
+  for (const k of Object.keys(doc)) if (!WORKFLOW_KEYS.includes(k)) errors.push(`unknown field "${k}"`);
+  const name = typeof doc.name === "string" && NAME.test(doc.name) ? doc.name : "";
+  if (!name) errors.push("name is required and must match [a-z0-9_]+");
+  if (doc.description !== undefined && typeof doc.description !== "string") errors.push("description must be text");
+  const inputs: Workflow["inputs"] = {};
+  if (doc.inputs !== undefined && !isObject(doc.inputs)) errors.push("inputs must be a mapping");
+  for (const [k, v] of Object.entries(isObject(doc.inputs) ? doc.inputs : {})) {
+    const at = `input ${k}`;
+    if (!NAME.test(k)) errors.push(`${at}: name must match [a-z0-9_]+`);
+    if (!isObject(v) || Object.keys(v).some((f) => f !== "default" && f !== "required")) {
+      errors.push(`${at}: give { default: <value> } or { required: true }`);
+      continue;
+    }
+    if (v.default !== undefined && !isScalar(v.default)) errors.push(`${at}: default must be a single value`);
+    if (v.required !== undefined && typeof v.required !== "boolean") errors.push(`${at}: required must be true or false`);
+    if ((v.default === undefined) === (v.required !== true)) errors.push(`${at}: give either a default or required: true`);
+    inputs[k] = { default: v.default === undefined ? undefined : String(v.default), required: v.required === true };
+  }
+  if (!Array.isArray(doc.steps) || doc.steps.length === 0) errors.push("steps must be a non-empty list");
+  const steps: Step[] = [];
+  for (const [i, raw] of (Array.isArray(doc.steps) ? doc.steps : []).entries()) {
+    const step = loadStep(raw, i + 1, dirname(file), errors);
+    if (!step) continue;
+    if (steps.some((s) => s.id === step.id)) errors.push(`step ${step.id}: id is used twice`);
+    checkRefs(step, inputs, steps, errors);
+    steps.push(step);
+  }
+  if (errors.length) throw new Invalid(errors);
+  return { name, description: typeof doc.description === "string" ? doc.description : "", file, inputs, steps };
+}
+
+function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step | undefined {
+  if (!isObject(raw)) {
+    errors.push(`step ${n}: must be a mapping`);
+    return undefined;
+  }
+  const id = typeof raw.id === "string" && NAME.test(raw.id) ? raw.id : "";
+  const at = `step ${id || n}`;
+  const err = (m: string) => errors.push(`${at}: ${m}`);
+  if (!id) err("id is required and must match [a-z0-9_]+");
+  for (const k of Object.keys(raw)) {
+    if (k === "depends_on") err("depends_on (parallel steps) comes in v1.1; steps run in file order");
+    else if (!STEP_KEYS.includes(k)) err(`unknown field "${k}"`);
+  }
+  const text = (k: string): string | undefined => {
+    const v = raw[k];
+    if (v === undefined) return undefined;
+    if (typeof v === "string" && v.trim()) return v;
+    err(`${k} must be non-empty text`);
+    return undefined;
+  };
+  const isAgent = raw.agent !== undefined;
+  if (isAgent === (raw.run !== undefined)) err("give either run or agent");
+  if (!isAgent) for (const k of AGENT_ONLY) if (raw[k] !== undefined) err(`${k} is for agent steps only`);
+  const agent = text("agent");
+  if (agent && !Object.hasOwn(agents, agent)) err(`agent must be one of: ${Object.keys(agents).join(", ")}`);
+  let prompt = text("prompt");
+  const promptFile = text("prompt_file");
+  if (isAgent && (prompt === undefined) === (promptFile === undefined)) err("give either prompt or prompt_file");
+  if (promptFile) {
+    try {
+      prompt = readFileSync(resolve(base, promptFile), "utf8");
+    } catch (e) {
+      err(`prompt_file: ${(e as Error).message}`);
+    }
+  }
+  const permission = raw.permission ?? "edit";
+  if (permission !== "edit" && permission !== "read") err("permission must be edit or read");
+  const schema = raw.output_schema;
+  if (schema !== undefined && !isObject(schema)) err("output_schema must be a JSON Schema mapping");
+  else if (schema !== undefined) {
+    try {
+      compileSchema(schema);
+    } catch (e) {
+      err(`output_schema: ${(e as Error).message}`);
+    }
+  }
+  const attempts = raw.attempts ?? 1;
+  if (!Number.isInteger(attempts) || (attempts as number) < 1) err("attempts must be a whole number of at least 1");
+  const timeout = text("timeout") ?? "30m";
+  const idleTimeout = text("idle_timeout");
+  const ms = (d: string): number => {
+    try {
+      return duration(d);
+    } catch (e) {
+      err((e as Error).message);
+      return 0;
+    }
+  };
+  const timeoutMs = ms(timeout);
+  if (idleTimeout) ms(idleTimeout);
+  if (raw.continue_on_error !== undefined && typeof raw.continue_on_error !== "boolean") err("continue_on_error must be true or false");
+  let cond: Cond | undefined;
+  const ifText = raw.if === undefined ? undefined : String(raw.if);
+  if (ifText !== undefined) {
+    const m = COND.exec(ifText);
+    if (m) cond = { ref: m[1]!, op: m[2] as Cond["op"], value: m[3]!.replace(/^(["'])(.*)\1$/, "$2") };
+    else err(`if must be "<ref> == <value>" or "<ref> != <value>", not "${ifText}"`);
+  }
+  return {
+    n, id, run: text("run"), agent: agent as AgentName | undefined, prompt, model: text("model"), cwd: text("cwd"),
+    permission: permission as Tools, schema: isObject(schema) ? schema : undefined, verify: text("verify"),
+    attempts: attempts as number, if: cond, timeout, timeoutMs, idleTimeout, continueOnError: raw.continue_on_error === true,
+  };
+}
+
+// References may only point at inputs and at steps above (design.md, Passing values).
+function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors: string[]): void {
+  const check = (ref: string, where: string, parts: string[]) => {
+    const at = `step ${step.id}: ${where} ${ref}`;
+    const [head, id, part, field, ...rest] = ref.split(".");
+    if (head === "inputs" && id && part === undefined) {
+      if (!Object.hasOwn(inputs, id)) errors.push(`${at}: no input ${id}`);
+      return;
+    }
+    const target = above.find((s) => s.id === id);
+    if (head !== "steps" || !part || !parts.includes(field ? `${part}.<field>` : part) || rest.length) {
+      errors.push(`${at}: use inputs.<name> or steps.<id>.{${parts.join(",")}}`);
+    } else if (!target) {
+      errors.push(`${at}: no step ${id} above this one`);
+    } else if (field && target.schema && !Object.hasOwn(isObject(target.schema.properties) ? target.schema.properties : {}, field)) {
+      errors.push(`${at}: step ${id}'s output_schema has no property ${field}`);
+    }
+  };
+  for (const [, ref] of (step.prompt ?? "").matchAll(TEMPLATE)) check(ref!, "prompt", ["output", "output.<field>", "dir"]);
+  if (step.if) {
+    check(step.if.ref, "if", ["status", "output.<field>"]);
+    if (step.if.ref.endsWith(".status") && !["ok", "failed", "skipped"].includes(step.if.value)) {
+      errors.push(`step ${step.id}: if compares a status with "${step.if.value}"; a status is ok, failed or skipped`);
+    }
+  }
+}
+
+// The text of a reference, or undefined when it has no value: a skipped or failed
+// step's output, or a field the output lacks.
+export function lookup(ref: string, v: Values): string | undefined {
+  const [head, id, part, field] = ref.split(".");
+  if (head === "inputs") return v.inputs[id!];
+  const s = v.steps[id!];
+  if (!s) return undefined;
+  if (part === "status") return s.status;
+  if (part === "dir") return s.dir;
+  if (s.status !== "ok") return undefined;
+  const value = field === undefined ? s.output : isObject(s.output) ? s.output[field] : undefined;
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+export function render(prompt: string, v: Values): string {
+  return prompt.replace(TEMPLATE, (_, ref: string) => lookup(ref, v) ?? "");
+}
+
+// A comparison with no value on its left is false, for != as for ==.
+export function holds(c: Cond, v: Values): boolean {
+  const got = lookup(c.ref, v);
+  if (got === undefined) return false;
+  return (got === c.value) === (c.op === "==");
+}
+
+// Every attempt runs to its timeout, and verify gets the same timeout again.
+export function worstCaseMs(wf: Workflow): number {
+  return wf.steps.reduce((sum, s) => sum + s.timeoutMs * s.attempts * (s.verify ? 2 : 1), 0);
+}
+
+export function warnings(wf: Workflow): string[] {
+  return wf.steps
+    .filter((s) => s.agent && s.permission === "edit" && s.attempts > 1 && !s.verify)
+    .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
+}
+
+export function human(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${s % 60 ? `${s % 60}s` : ""}`;
+  const m = Math.floor(s / 60);
+  return `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ""}`;
+}
+
+export function validateCommand(args: string[]): number {
+  if (args.length !== 1) {
+    console.error("usage: potok validate <file>");
+    return 2;
+  }
+  let wf: Workflow;
+  try {
+    wf = loadWorkflow(args[0]!);
+  } catch (err) {
+    const lines = err instanceof Invalid ? err.errors : [(err as Error).message];
+    for (const l of lines) console.error(`potok: ${args[0]}: ${l}`);
+    return 2;
+  }
+  for (const w of warnings(wf)) console.log(`potok: warning: ${w}`);
+  console.log(`potok: ${wf.name} valid · ${wf.steps.length} steps · worst case ${human(worstCaseMs(wf))}`);
+  return 0;
+}

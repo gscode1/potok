@@ -1,0 +1,28 @@
+# The example from design.md, Layer 2.
+name: fix_tests
+description: Run the tests; if they fail, let claude fix them until they pass.
+inputs:
+  target: { default: "src" }
+steps:
+  - id: test
+    timeout: 10m
+    run: |
+      if npm test -- "$POTOK_INPUT_TARGET" > "$POTOK_STEP_DIR/test.log" 2>&1
+      then echo '{"result": "pass"}' > "$POTOK_OUTPUT"
+      else echo '{"result": "fail"}' > "$POTOK_OUTPUT"
+      fi
+  - id: fix
+    if: steps.test.output.result == fail
+    agent: claude
+    prompt_file: prompts/fix.md   # may use {{inputs.target}} and {{steps.test.dir}}/test.log
+    output_schema:
+      type: object
+      required: [summary]
+      properties: { summary: { type: string } }
+    verify: npm test -- "$POTOK_INPUT_TARGET"
+    attempts: 3
+    timeout: 20m
+  - id: report
+    if: steps.fix.status == ok
+    timeout: 1m
+    run: jq -r .summary "$POTOK_STEP_FIX_OUTPUT" > "$POTOK_RUN_DIR/report.md"

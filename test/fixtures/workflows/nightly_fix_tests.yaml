@@ -1,0 +1,47 @@
+# Nightly: run tests; if they fail, let an agent fix them with a verify loop.
+# pi-tick: pi-tick add nightly-fix --agent command --prompt "wf run .wf/nightly_fix_tests.yaml" ...
+name: nightly_fix_tests
+inputs:
+  target: { default: "" }        # Q: empty default allowed? does "" count as missing for required?
+steps:
+  - id: test
+    run: npm test -- $POTOK_INPUT_TARGET > "$POTOK_STEP_DIR/test.log" 2>&1
+    # Q: tests failing is the *expected* trigger here, but with continue_on_error the run
+    # ends ok_with_errors even when fix succeeds. No way to mark "failure is a signal".
+    continue_on_error: true
+    timeout: 15m
+
+  - id: fix
+    # Q: status rules say a step runs only when deps are ok or skipped; does a failed
+    # continue_on_error dep count as ok? Assumed yes (the doc's own example relies on it).
+    if: steps.test.status == failed
+    agent: claude
+    model: sonnet
+    prompt: |
+      The test suite is failing. The full log is at {{steps.test.dir}}/test.log.
+      Fix the code (not the tests, unless a test is clearly wrong).
+      Keep changes minimal. Do not commit.
+      Reply with JSON: summary (one paragraph) and files_changed (array of paths).
+    # Q: does the verify failure output get appended to this prompt automatically, or do I
+    # need a placeholder like {{verify.output}}? Assumed automatic.
+    output_schema:
+      type: object
+      required: [summary, files_changed]
+      properties:
+        summary: { type: string }
+        files_changed: { type: array, items: { type: string } }
+    verify: npm test -- $POTOK_INPUT_TARGET
+    # Q: is each attempt a fresh agent session or a resume of the previous one?
+    attempts: 3
+    timeout: 25m
+
+  - id: report
+    # Q: when fix is skipped (tests passed), $POTOK_STEP_FIX_OUTPUT points to a missing file?
+    # or is the variable empty/unset? The doc's own example (`jq -r .summary ...`) would fail
+    # here. Guarded explicitly.
+    run: |
+      if [ "$POTOK_STEP_FIX_STATUS" = ok ]; then
+        jq '{fixed: true, summary, files_changed}' "$POTOK_STEP_FIX_OUTPUT" > "$POTOK_OUTPUT"
+      else
+        echo '{"fixed": false, "summary": "tests passed, nothing to fix"}' > "$POTOK_OUTPUT"
+      fi

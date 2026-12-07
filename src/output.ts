@@ -12,7 +12,10 @@ export type Checked = { ok: true; value: unknown } | { ok: false; errors: string
 
 // Throws on a file that is not JSON or not a schema: bad usage, found before any agent runs.
 export function loadSchema(file: string): Schema {
-  const schema: unknown = JSON.parse(readFileSync(file, "utf8"));
+  return compileSchema(JSON.parse(readFileSync(file, "utf8")));
+}
+
+export function compileSchema(schema: unknown): Schema {
   // `format` is an annotation here: validating it needs ajv-formats, and an unknown format must not throw.
   const ajv = new Ajv2020({ allErrors: true, validateFormats: false });
   return { text: JSON.stringify(schema), validate: ajv.compile(schema as object) };
