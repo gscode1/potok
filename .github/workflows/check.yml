@@ -5,10 +5,11 @@ on:
   push:
     branches: [main]
 
-# A newer push makes an older PR run pointless; on main each merge keeps its own macOS check.
+# A newer push makes an older PR run pointless. On main each merge keeps its own macOS
+# check: its own group, as GitHub drops a queued run when a newer one joins the group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
