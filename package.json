@@ -21,7 +21,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js",
     "check": "tsc && node --test --test-timeout=30000 'test/**/*.test.ts'"
   },
   "devDependencies": {
