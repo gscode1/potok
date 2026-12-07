@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentEnv } from "../src/proc.ts";
+import { agentEnv } from "@gscode1/agent-adapters/proc";
+import { childEnv } from "../src/agent.ts";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 const fixture = (name: string) => new URL(`fixtures/${name}`, import.meta.url).pathname;
@@ -303,6 +304,15 @@ test("pi: last assistant message on stdout, prompt on stdin", T, async () => {
   assert.equal(s.stdin(), " /say done");
 });
 
+test("pi: a reported cost of 0 stays 0", T, async () => {
+  const [session, end, agentEnd] = readFileSync(piOk, "utf8").trim().split("\n");
+  const m = JSON.parse(end!);
+  m.message.usage.cost.total = 0;
+  const s = setup({ FAKE_STREAM: streamFile([session!, JSON.stringify(m), agentEnd!]) }, "pi");
+  assert.equal((await s.run()).code, 0);
+  assert.equal(s.result().cost, 0);
+});
+
 test("pi --permission read: read tools only", T, async () => {
   const s = setup({ FAKE_STREAM: piOk }, "pi");
   assert.equal((await s.run("--permission", "read")).code, 0);
@@ -596,7 +606,7 @@ test("--schema: the codex re-ask resumes the thread from the first stream, sandb
   const res = s.result();
   assert.deepEqual(res.reask, { ok: true });
   assert.equal(res.cost, null);
-  assert.deepEqual(res.tokens, { input: 2 * 13182, output: 2 * 5 });
+  assert.deepEqual(res.tokens, { input: 13182, output: 5 }); // a session total: the re-ask's, not the sum
   const thread = JSON.parse(codexLines()[0]!).thread_id;
   assert.equal(res.session_id, thread);
   const argv = s.argv(2);
@@ -605,6 +615,15 @@ test("--schema: the codex re-ask resumes the thread from the first stream, sandb
   assert.ok(has(argv, CODEX_READ));
   assert.ok(has(argv, ["--disable", "shell_tool", "--disable", "unified_exec"]));
   assert.ok(!argv.includes("--dangerously-bypass-approvals-and-sandbox"));
+});
+
+test("--schema: codex usage is a session total, so the re-ask's is the call's", T, async () => {
+  // As recorded by the agent-adapters smoke run on codex 0.174.0: the resume reported 28780 after 14381.
+  const reask = streamFile(readFileSync(codexAnswer('{"word":"fig","n":3}'), "utf8").trim().split("\n").map((l) =>
+    l.includes('"turn.completed"') ? JSON.stringify({ type: "turn.completed", usage: { input_tokens: 28780, cached_input_tokens: 0, output_tokens: 12 } }) : l));
+  const s = setup({ FAKE_STREAMS: [codexOk, reask].join(",") }, "codex");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 0);
+  assert.deepEqual(s.result().tokens, { input: 28780, output: 12 });
 });
 
 test("--schema: a codex thread that cannot be resumed is schema_invalid", T, async () => {
@@ -739,7 +758,7 @@ test("opencode: last message on stdout, its session id, tokens and cost; permiss
   assert.equal(res.session_id, ocSession(ocOk));
   assert.deepEqual(res.tokens, { input: 3712 + 6016, output: 3 });
   assert.ok(res.cost && res.cost > 0);
-  assert.deepEqual(t.argv(), ["run", "--standalone", "--auto", "--archived", "--format", "json", "-m", "deepseek/deepseek-flash"]);
+  assert.deepEqual(t.argv(), ["run", "--standalone", "--format", "json", "--auto", "--archived", "-m", "deepseek/deepseek-flash"]);
   assert.equal(t.stdin(), " /say done"); // a leading slash would run an opencode command
   const env = ocEnvOf(file);
   // Inherited overrides are gone; potok's own config folder and permissions are set.
@@ -761,7 +780,7 @@ test("opencode --permission read: an allowlist of the file-reading tools, repo c
   assert.equal(env.OPENCODE_CONFIG_PROJECT_DISABLE, "1");
 });
 
-test("opencode: a bad model is agent_error; a stream cut after a tool step or a length stop fails, naming the reason", T, async () => {
+test("opencode: a bad model is agent_error; a stream cut after a tool step fails without a final event; a length stop names the reason", T, async () => {
   const s = setup({ FAKE_STREAM: fixture("opencode-bad-model.jsonl"), FAKE_EXIT: "1" }, "opencode");
   assert.equal((await s.run()).code, 1);
   assert.equal(s.result().error, "agent_error");
@@ -769,7 +788,7 @@ test("opencode: a bad model is agent_error; a stream cut after a tool step or a 
   const cut = setup({ FAKE_STREAM: streamFile(ocLines(ocTool).slice(0, 3)) }, "opencode");
   assert.equal((await cut.run()).code, 1);
   assert.equal(cut.result().error, "agent_error");
-  assert.equal(cut.result().message, "the turn ended with reason tool-calls");
+  assert.match(cut.result().message, /opencode ended without a final event \(exit 0\)/);
   const length = streamFile(ocLines(ocOk).map((l) => l.replace('"reason":"stop"', '"reason":"length"')));
   const l = setup({ FAKE_STREAM: length }, "opencode");
   assert.equal((await l.run()).code, 1);
@@ -836,9 +855,9 @@ test("--schema: an opencode session that cannot be forked is schema_invalid", T,
   assert.equal(s.result().message, "the re-ask failed: Session not found");
 });
 
-test("agentEnv drops opencode's nesting markers and config overrides, keeps its login", () => {
+test("childEnv drops opencode's nesting markers and config overrides, keeps its login", () => {
   const dropped = ["OPENCODE", "OPENCODE_SESSION_ID", "OPENCODE_TERMINAL", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"];
   const kept = { OPENCODE_API_KEY: "k", OPENCODE_DISABLE_PROJECT_CONFIG: "1", DEEPSEEK_API_KEY: "k" };
-  const env = agentEnv({ ...Object.fromEntries(dropped.map((m) => [m, "x"])), ...kept });
+  const env = childEnv({ ...Object.fromEntries(dropped.map((m) => [m, "x"])), ...kept });
   assert.deepEqual(Object.keys(env).sort(), [...Object.keys(kept), "GIT_TERMINAL_PROMPT"].sort());
 });

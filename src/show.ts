@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, events, type AgentName } from "./agents.ts";
+import type { AgentName } from "@gscode1/agent-adapters";
+import { agents, events } from "./agents.ts";
 import { findRepo, isSameProcess, readEvents, session, stateRoot } from "./state.ts";
 import { human, loadWorkflow, safe } from "./workflow.ts";
 

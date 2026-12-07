@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { duration } from "./agent.ts";
-import { agents, NO_READ, type AgentName, type Tools } from "./agents.ts";
+import type { AgentName } from "@gscode1/agent-adapters";
+import { agents, NO_READ, type Tools } from "./agents.ts";
 import { compileSchema } from "./output.ts";
 
 export interface Cond {

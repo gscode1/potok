@@ -5,9 +5,10 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, st
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, NO_READ, type Adapter, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
+import { agentEnv, keepAwake, killTree } from "@gscode1/agent-adapters/proc";
+import { agents as adapters, decide, type AgentName, type Parsed, type Usage } from "@gscode1/agent-adapters";
+import { agents, bin, NO_READ, withSchema, type Tools } from "./agents.ts";
 import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
-import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
   `usage: potok agent --agent ${Object.keys(agents).join("|")} --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]`;
@@ -103,13 +104,6 @@ export function writeJson(file: string, value: unknown): void {
   renameSync(`${file}.tmp`, file);
 }
 
-// from pi-projects src/pp-run.ts: agents print login, flag and setup failures as
-// plain text, which the parser skips; the last few lines say why.
-function plainTail(out: string): string {
-  const lines = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("{"));
-  return lines.length ? `: ${lines.slice(-5).join(" | ").slice(-600)}` : "";
-}
-
 // The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C, closed terminal)
 // misses it: potok's handler sets `received` and calls `stop` of the running call.
 interface Signals {
@@ -119,7 +113,7 @@ interface Signals {
 
 // Runs the agent in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], env: NodeJS.ProcessEnv, input: string, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
+function run(argv: string[], env: NodeJS.ProcessEnv, input: string | null, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
   const end: Ending = { code: null, signal: null, timedOut: false, idle: false, killed: false };
   let child: ChildProcess;
   try {
@@ -129,7 +123,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, input: string, cwd: string,
   }
   // An agent that exits without reading its prompt makes the write fail with EPIPE; its exit tells the story.
   child.stdin?.on("error", () => {});
-  child.stdin?.end(input);
+  child.stdin?.end(input ?? undefined);
   return new Promise((done) => {
     let exited = false;
     let stopping: Promise<void> | undefined;
@@ -171,19 +165,33 @@ function run(argv: string[], env: NodeJS.ProcessEnv, input: string, cwd: string,
   });
 }
 
+// opencode's config variables would add to or override potok's permissions for it. They are potok's policy, not
+// nesting markers, so the shared agentEnv keeps them (agent-adapters design §8 item 11).
+export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = agentEnv(base);
+  for (const k of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"]) delete env[k];
+  return env;
+}
+
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
-function decide(o: Options, end: Ending, parsed: Parsed, out: string, cleanExit?: boolean): [ErrorKind | null, string] {
-  if (end.spawnError) return ["spawn_error", `could not start ${o.agent}: ${end.spawnError}`];
-  // A finished answer stands even when a kill or the deadline came after it, unless the agent may still be working.
-  if (parsed.completed && !parsed.error && (!cleanExit || end.code === 0)) return [null, ""];
-  if (end.killed) return ["killed", KILLED];
-  if (end.timedOut) return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`];
-  if (end.idle) return ["idle_timeout", `no output for ${o.idleTimeout}; the agent's process tree was killed`];
-  if (parsed.error) return ["agent_error", parsed.error];
+// The package decides the outcome (precedence in agent-adapters docs/design.md §4); potok words it. A lost session is
+// reworded by the re-ask, the only call that resumes.
+function outcome(o: Options, resume: boolean, end: Ending, parsed: Parsed): [ErrorKind | null, string, lost: boolean] {
+  const stop = end.killed ? "killed" : end.timedOut ? "timeout" : end.idle ? "idle_timeout" : undefined;
   const how = end.signal ? `signal ${end.signal}` : `exit ${end.code}`;
-  return ["agent_error", `${o.agent} ended without a final event (${how})${plainTail(out)}`];
+  switch (decide(o.agent, { resume }, { ...end, stop }, parsed)) {
+    case "ok": return [null, "", false];
+    case "spawn_error": return ["spawn_error", `could not start ${o.agent}: ${end.spawnError}`, false];
+    case "session_lost": return ["agent_error", `${o.agent} found no session to resume`, true];
+    case "stopped":
+      if (stop === "killed") return ["killed", KILLED, false];
+      if (stop === "timeout") return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`, false];
+      return ["idle_timeout", `no output for ${o.idleTimeout}; the agent's process tree was killed`, false];
+    case "agent_error": return ["agent_error", parsed.error ?? "", false];
+    case "no_final_event": return ["agent_error", `${o.agent} ended without a final event (${how})${parsed.plainTail ? `: ${parsed.plainTail}` : ""}`, false];
+  }
 }
 
 export async function agentCommand(args: string[]): Promise<number> {
@@ -216,25 +224,27 @@ export async function agentCommand(args: string[]): Promise<number> {
     keepAwake(process.pid);
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
     const deadline = Date.now() + o.timeoutMs;
-    const adapter: Adapter = agents[o.agent];
+    const adapter = adapters[o.agent];
     const outFile = join(o.dir, "out.jsonl");
     const out = openSync(outFile, "w", 0o600);
     // A re-ask appends to the same out.jsonl; each call is parsed from its own bytes.
-    const call = async (resume: boolean, tools: Tools, input: string) => {
+    const call = async (resume: boolean, tools: Tools, prompt: string) => {
       const from = fstatSync(out).size;
-      const opts = { sessionId, resume, tools, model: o.model, schema: o.schema?.text, dir: o.dir };
-      const end = await run(adapter.argv(opts), { ...agentEnv(), ...adapter.env?.(opts) }, input, o.cwd, out, deadline, o.idleMs, signals);
+      const policy = agents[o.agent].policy(tools, o.dir);
+      const c = adapter.command({ sessionId, resume, model: o.model, schema: o.schema?.text, args: policy.args, env: policy.env, prompt });
+      const end = await run([bin(o.agent, c.bin), ...c.args], { ...childEnv(), ...c.env }, c.stdin, o.cwd, out, deadline, o.idleMs, signals);
       const text = readFileSync(outFile).subarray(from).toString("utf8");
       let parsed: Parsed;
       try {
         parsed = adapter.parse(text);
       } catch (err) {
-        parsed = { final: "", answer: "", error: `could not parse ${o.agent} output: ${(err as Error).message}`, usage: null, completed: false };
+        parsed = { completed: false, error: `could not parse ${o.agent} output: ${(err as Error).message}`, final: "", answer: "", denied: [], usage: null, plainTail: "" };
       }
-      return { end, parsed, text, decided: decide(o, end, parsed, text, adapter.cleanExit) };
+      return { end, parsed, decided: outcome(o, resume, end, parsed) };
     };
-    const first = await call(false, o.permission, adapter.stdin(o.prompt, o.schema?.text));
-    sessionId = first.parsed.sessionId || sessionId;
+    // Agents without a schema flag get the schema in the prompt.
+    const first = await call(false, o.permission, adapter.caps.schemaFlag ? o.prompt : withSchema(o.prompt, o.schema?.text));
+    if (agents[o.agent].picksId) sessionId = first.parsed.sessionId || sessionId;
     let last = first;
     let [error, message] = first.decided;
     let value: unknown = first.parsed.final;
@@ -247,24 +257,26 @@ export async function agentCommand(args: string[]): Promise<number> {
       else if (signals.received) [error, message] = ["killed", KILLED];
       else if (Date.now() >= deadline) [error, message] = ["schema_invalid", `no time left to re-ask: ${checked.errors.join("; ")}`];
       else {
-        last = await call(true, "none", adapter.stdin(reaskPrompt(o.schema, checked.errors)));
+        last = await call(true, "none", reaskPrompt(o.schema, checked.errors));
         const again = check(o.schema, last.parsed);
-        const [e2, m2] = last.decided;
+        const [e2, m2, lost] = last.decided;
         reask = { ok: false };
-        if (e2 === "killed" || e2 === "timeout" || e2 === "idle_timeout") [error, message] = [e2, m2];
-        else if (last.parsed.newSession) [error, message] = ["schema_invalid", "the re-ask found no session to resume"];
+        if (lost) [error, message] = ["schema_invalid", "the re-ask found no session to resume"];
+        else if (e2 === "killed" || e2 === "timeout" || e2 === "idle_timeout") [error, message] = [e2, m2];
         else if (e2) [error, message] = ["schema_invalid", `the re-ask failed: ${m2}`];
         else if (!again.ok) [error, message] = ["schema_invalid", again.errors.join("; ")];
         else [error, message, value, reask.ok] = [null, "", again.value, true];
       }
     }
     closeSync(out);
-    const used = (last === first ? [first] : [first, last]).map((c) => c.parsed.usage).filter((u): u is Usage => u !== null);
-    const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: a.cost + u.cost })) : null;
+    // codex reports a session total, so the re-ask's includes the first call's.
+    const used = (last === first || adapter.caps.usageScope === "session" ? [last.parsed.usage ?? first.parsed.usage] : [first.parsed.usage, last.parsed.usage]).filter((u): u is Usage => u !== null);
+    const add = (a: number | null, b: number | null) => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
+    const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: add(a.cost, u.cost) })) : null;
     writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
-      exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied ?? [], // the re-ask has no tools to refuse
-      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost || null, // agents that report no cost give null, not a made-up 0
+      exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied, // the re-ask has no tools to refuse
+      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null, // null: the agent reports no cost (codex, agy)
     }));
     if (error) {
       // Last, because pi-tick keeps the last output line as the run's error.
