@@ -1,5 +1,5 @@
 // The agent adapter table: one plain entry per agent (design.md, Layer 1: Adapters).
-// from pi-projects src/agents.ts: the claude, pi and codex entries, without thinking.
+// from pi-projects src/agents.ts: the claude, pi, codex and agy entries, without thinking.
 
 export interface Usage {
   input: number;
@@ -20,8 +20,8 @@ export interface Parsed {
   sessionId?: string; // set by agents that pick the id themselves; the re-ask resumes it
 }
 
-// edit: the agent's usual tools; read: only tools that read files, no shell, or codex's read-only sandbox (design.md,
-// Permissions); none: the schema re-ask, which must not touch files.
+// edit: the agent's usual tools; read: only tools that read files, no shell, or codex's read-only sandbox, and refused
+// for agents in NO_READ (design.md, Permissions); none: the schema re-ask, which must not touch files.
 export type Tools = "edit" | "read" | "none";
 
 export interface ArgvOptions {
@@ -94,6 +94,17 @@ const CODEX_TOOLS = {
   edit: ["--dangerously-bypass-approvals-and-sandbox"], // workspace-write blocks a worktree's .git and the network
   read: CODEX_READ,
   none: [...CODEX_READ, "--disable", "shell_tool", "--disable", "unified_exec"], // apply_patch stays, inside the sandbox
+};
+
+// agy's deny rules name only the kinds command, read_file, write_file, read_url, execute_url, download_url, mcp and
+// unsandboxed; a tool name such as schedule or invoke_subagent never matches, so those tools stay (design.md, Permissions).
+const agyDeny = (...kinds: string[]) => ["--settings", JSON.stringify({ permissions: { deny: kinds.map((k) => `${k}(*)`) } })];
+const AGY_EDIT = agyDeny("mcp");
+const AGY_NONE = agyDeny("command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp", "unsandboxed");
+
+// Agents that refuse `permission: read`, and why (design.md, Permissions).
+export const NO_READ: Record<string, string> = {
+  agy: "agy has no read mode: it cannot turn off repo hooks (.agents/hooks.json), which run shell commands",
 };
 
 export const agents = {
@@ -230,6 +241,55 @@ export const agents = {
       if (e.type === "item.completed" && item.type === "file_change") return [`→ edit ${((item.changes ?? []) as Json[]).map((c) => String(c.path)).join(" ")}`];
       if (e.type === "item.completed" && item.type === "agent_message") return [String(item.text ?? "")];
       return e.type === "turn.failed" ? [`✗ ${String((e.error as Json | undefined)?.message ?? "turn failed")}`] : [];
+    },
+  },
+  agy: {
+    // agy picks the conversation id itself, so o.sessionId is only used to resume. Print mode expands slash commands
+    // and skills unless told not to; `-p=` because a bare -p takes the next argument as the prompt.
+    argv: (o) => [
+      process.env.POTOK_AGY_BIN || "agy", "--input-format", "stream-json", "--output-format", "stream-json",
+      "--dangerously-skip-permissions", "--disable-slash-commands", // deny rules still hold
+      ...(o.tools === "edit" ? AGY_EDIT : AGY_NONE), // read never gets here (NO_READ); if it did, no tools
+      ...(o.model ? ["--model", o.model] : []),
+      ...(o.resume ? ["--conversation", o.sessionId] : []), "-p=",
+    ],
+    // agy ignores a plain piped stdin; --json-schema is not used, as its own retry wraps the answer in the schema
+    // (`{"answer":"{\"answer\": …}"}`) and passes the check.
+    stdin: (prompt: string, schema?: string) => `${JSON.stringify({ event: "user", message: { role: "user", content: withSchema(prompt, schema) } })}\n`,
+    // The `result` event is the end. Its usage is cumulative over the conversation, so this call's comes from its
+    // finished agent_response steps; output_tokens already includes the thinking tokens. agy reports no cost.
+    parse: (out) => {
+      const list = events(out);
+      let final = "";
+      let error: string | null = null;
+      let completed = false;
+      const usage: Usage = { input: 0, output: 0, cost: 0 };
+      let sessionId: string | undefined;
+      for (const e of list) {
+        const step = (e.step_update ?? {}) as Json;
+        const r = (e.result ?? {}) as Json;
+        // init comes first, so a killed turn still has its id; an early error's result has "".
+        if (e.event === "init") sessionId = String(e.conversation_id ?? "") || sessionId;
+        else if (step.step_type === "agent_response" && step.state === "DONE") {
+          const u = (step.usage ?? {}) as Json;
+          usage.input += num(u.input_tokens) + num(u.cache_read_tokens);
+          usage.output += num(u.output_tokens);
+        } else if (e.event === "result") {
+          sessionId = String(r.conversation_id ?? "") || sessionId;
+          [final, completed] = [String(r.response ?? ""), true];
+          error = r.status === "SUCCESS" ? null : String(r.error || r.status);
+        }
+      }
+      return { final, answer: final, error, usage: list.length ? usage : null, completed, sessionId };
+    },
+    render: (e) => {
+      const step = (e.step_update ?? {}) as Json;
+      const r = (e.result ?? {}) as Json;
+      const info = (step.tool_info ?? {}) as Json;
+      if (step.step_type === "tool" && step.state === "ACTIVE") return [tool(step.tool_name, info.parameters)];
+      if (step.step_type === "tool" && step.state === "ERROR") return [`✗ ${String((info.error as Json | undefined)?.message ?? "tool failed")}`];
+      if (e.event !== "result") return [];
+      return [...(r.response ? [String(r.response)] : []), ...(r.status === "SUCCESS" ? [] : [`✗ ${String(r.error || r.status)}`])];
     },
   },
 } satisfies Record<string, Adapter>;

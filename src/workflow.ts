@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { duration } from "./agent.ts";
-import { agents, type AgentName, type Tools } from "./agents.ts";
+import { agents, NO_READ, type AgentName, type Tools } from "./agents.ts";
 import { compileSchema } from "./output.ts";
 
 export interface Cond {
@@ -152,6 +152,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
   }
   const permission = raw.permission ?? "edit";
   if (permission !== "edit" && permission !== "read") err("permission must be edit or read");
+  else if (permission === "read" && agent && Object.hasOwn(NO_READ, agent)) err(`permission read: ${NO_READ[agent]}`);
   const schema = raw.output_schema;
   if (schema !== undefined && !isObject(schema)) err("output_schema must be a JSON Schema mapping");
   else if (schema !== undefined) {

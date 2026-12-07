@@ -1,0 +1,6 @@
+{"event":"init","conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","init":{"model":"gemini-4-hydrogen-low","cwd":"/work/repo","tools":["run_command","write_to_file","view_file","schedule","invoke_subagent","finish"],"permission_mode":"always-proceed"}}
+{"event":"step_update","step_update":{"conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","step_index":1,"state":"DONE","step_type":"system_message","duration_seconds":0.000507}}
+{"event":"step_update","step_update":{"conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"pong"}}
+{"event":"step_update","step_update":{"conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":1.871728,"usage":{"input_tokens":11112,"output_tokens":13,"thinking_tokens":11,"cache_read_tokens":0,"total_tokens":11125}}}
+{"event":"result","result":{"conversation_id":"06c5bf4c-501d-4a0f-8a46-080d04e1afb8","status":"SUCCESS","response":"pong\n","duration_seconds":2.56325,"num_turns":1,"usage":{"input_tokens":11112,"output_tokens":13,"thinking_tokens":11,"cache_read_tokens":0,"total_tokens":11125}}}

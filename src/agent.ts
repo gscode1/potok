@@ -5,7 +5,7 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, st
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
+import { agents, NO_READ, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
 import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
@@ -71,6 +71,7 @@ function parseOptions(args: string[]): Options {
   if (!v.agent || !Object.hasOwn(agents, v.agent)) throw new Error(`--agent must be one of: ${Object.keys(agents).join(", ")}`);
   if (!v["prompt-file"]) throw new Error("--prompt-file is required");
   if (v.permission !== "edit" && v.permission !== "read") throw new Error("--permission must be edit or read");
+  if (v.permission === "read" && NO_READ[v.agent]) throw new Error(`--permission read: ${NO_READ[v.agent]}`);
   const cwd = resolve(v.cwd ?? ".");
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`--cwd ${cwd} is not a folder`);
   return {

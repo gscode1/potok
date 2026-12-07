@@ -1,0 +1,7 @@
+{"event":"init","conversation_id":"99db618c-d759-405a-b648-4b029194d014","init":{"model":"gemini-4-hydrogen-low","cwd":"/work/repo","tools":["run_command","write_to_file","view_file","schedule","invoke_subagent","finish"],"permission_mode":"always-proceed"}}
+{"event":"step_update","step_update":{"conversation_id":"99db618c-d759-405a-b648-4b029194d014","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"99db618c-d759-405a-b648-4b029194d014","step_index":1,"state":"DONE","step_type":"system_message","duration_seconds":0.000232}}
+{"event":"step_update","step_update":{"conversation_id":"99db618c-d759-405a-b648-4b029194d014","step_index":2,"state":"DONE","step_type":"agent_response","duration_seconds":2.629382,"usage":{"input_tokens":11126,"output_tokens":152,"thinking_tokens":94,"cache_read_tokens":0,"total_tokens":11278}}}
+{"event":"step_update","step_update":{"conversation_id":"99db618c-d759-405a-b648-4b029194d014","step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 4242"}}}}
+error: interrupted
+{"event":"result","result":{"conversation_id":"99db618c-d759-405a-b648-4b029194d014","status":"ERROR","response":"","error":"interrupted","duration_seconds":5.63472,"num_turns":1,"usage":{"input_tokens":11126,"output_tokens":152,"thinking_tokens":94,"cache_read_tokens":0,"total_tokens":11278},"finished_reason":"interrupted"}}
