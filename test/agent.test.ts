@@ -197,15 +197,17 @@ test("timeout kills the tree, grandchild included", T, async () => {
   await until(() => dead(p.agent) && dead(p.grandchild));
 });
 
-test("SIGTERM to potok kills the tree and records killed", T, async () => {
-  const s = setup({ FAKE_HANG: "1" });
-  const r = s.start();
-  const p = await s.pids();
-  assert.ok(!dead(p.grandchild));
-  r.child.kill("SIGTERM");
-  assert.equal((await r.done).code, 1);
-  assert.equal(s.result().error, "killed");
-  await until(() => dead(p.agent) && dead(p.grandchild));
+test("SIGTERM or SIGHUP to potok kills the tree and records killed", T, async () => {
+  for (const sig of ["SIGTERM", "SIGHUP"] as const) {
+    const s = setup({ FAKE_HANG: "1" });
+    const r = s.start();
+    const p = await s.pids();
+    assert.ok(!dead(p.grandchild));
+    r.child.kill(sig);
+    assert.equal((await r.done).code, 1, sig);
+    assert.equal(s.result().error, "killed");
+    await until(() => dead(p.agent) && dead(p.grandchild));
+  }
 });
 
 test("an agent ignoring SIGTERM gets SIGKILL after the grace", T, async () => {

@@ -109,7 +109,7 @@ function plainTail(out: string): string {
   return lines.length ? `: ${lines.slice(-5).join(" | ").slice(-600)}` : "";
 }
 
-// The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C)
+// The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C, closed terminal)
 // misses it: potok's handler sets `received` and calls `stop` of the running call.
 interface Signals {
   received: boolean;
@@ -170,6 +170,7 @@ function run(argv: string[], input: string, cwd: string, out: number, deadline: 
   });
 }
 
+const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
 function decide(o: Options, end: Ending, parsed: Parsed, out: string): [ErrorKind | null, string] {
@@ -209,8 +210,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     signals.received = true;
     signals.stop();
   };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
+  for (const sig of STOP_SIGNALS) process.on(sig, onSignal);
   try {
     keepAwake(process.pid);
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
@@ -282,7 +282,6 @@ export async function agentCommand(args: string[]): Promise<number> {
     console.error(`potok agent: internal: ${message}`);
     return 1;
   } finally {
-    process.off("SIGTERM", onSignal);
-    process.off("SIGINT", onSignal);
+    for (const sig of STOP_SIGNALS) process.off(sig, onSignal);
   }
 }
