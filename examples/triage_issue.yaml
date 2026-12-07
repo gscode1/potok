@@ -1,0 +1,66 @@
+# pi finds the likely cause of an issue; in fix mode claude tries a fix for a clear bug; gh comments.
+# potok run .potok/triage_issue.yaml --input issue=42 --input mode=fix
+name: triage_issue
+description: Find the likely cause of a GitHub issue, optionally fix a clear bug, and comment on the issue.
+inputs:
+  issue: { required: true }
+  mode: { default: comment } # comment | fix | dry_run
+steps:
+  - id: fetch
+    timeout: 1m
+    run: |
+      case "$POTOK_INPUT_MODE" in comment|fix|dry_run) ;; *) echo "mode must be comment, fix or dry_run" >&2; exit 1;; esac
+      gh issue view "$POTOK_INPUT_ISSUE" --json title,body,comments > "$POTOK_STEP_DIR/issue.json"
+
+  - id: analyze
+    agent: pi
+    permission: read
+    timeout: 15m
+    prompt: |
+      The GitHub issue is in {{steps.fetch.dir}}/issue.json. Find its likely cause in this repository.
+      Return JSON {"kind": "bug|feature|question", "confidence": "high|low", "cause": "...", "files": ["..."]}.
+    output_schema:
+      type: object
+      required: [kind, confidence, cause, files]
+      properties:
+        kind: { enum: [bug, feature, question] }
+        confidence: { enum: [high, low] }
+        cause: { type: string }
+        files: { type: array, items: { type: string } }
+
+  # `if` holds one comparison: a shell step combines the conditions into one flag.
+  - id: decide
+    timeout: 1m
+    run: |
+      jq --arg mode "$POTOK_INPUT_MODE" \
+        '{fix: ($mode == "fix" and .kind == "bug" and .confidence == "high")}' \
+        "$POTOK_STEP_ANALYZE_OUTPUT" > "$POTOK_OUTPUT"
+    output_schema: { type: object, required: [fix], properties: { fix: { type: boolean } } }
+
+  # Edits, so it retries only behind verify. A failed fix still gets a comment.
+  - id: fix
+    if: steps.decide.output.fix == true
+    agent: claude
+    timeout: 20m
+    prompt: |
+      Fix this bug minimally and add a test for it. Do not commit.
+      Analysis: {{steps.analyze.output}}
+      Return JSON {"summary": "..."}.
+    output_schema: { type: object, required: [summary], properties: { summary: { type: string } } }
+    verify: npm test
+    attempts: 2
+    continue_on_error: true
+
+  # Posts: one attempt only. Reads fix's status, which is set whether fix ran, failed or was skipped.
+  - id: comment
+    if: inputs.mode != dry_run
+    timeout: 2m
+    run: |
+      {
+        jq -r '"Triage: \(.kind) (\(.confidence) confidence). Likely cause: \(.cause)"' "$POTOK_STEP_ANALYZE_OUTPUT"
+        case "$POTOK_STEP_FIX_STATUS" in
+          ok) jq -r '"A fix is ready in the working tree: " + .summary' "$POTOK_STEP_FIX_OUTPUT" ;;
+          failed) echo "An automatic fix did not pass the tests." ;;
+        esac
+      } > "$POTOK_STEP_DIR/body.md"
+      gh issue comment "$POTOK_INPUT_ISSUE" --body-file "$POTOK_STEP_DIR/body.md"

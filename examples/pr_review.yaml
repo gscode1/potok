@@ -1,0 +1,67 @@
+# Two read-only agents review a pull request, jq merges their findings, gh posts one comment.
+# potok run .potok/pr_review.yaml --input pr=123 --detach
+name: pr_review
+description: Review a pull request for security (pi) and correctness (claude) and post the findings.
+inputs:
+  pr: { required: true }
+steps:
+  - id: diff
+    timeout: 2m
+    run: |
+      gh pr diff "$POTOK_INPUT_PR" > "$POTOK_STEP_DIR/diff.patch"
+      gh pr view "$POTOK_INPUT_PR" --json title,body > "$POTOK_STEP_DIR/pr.json"
+
+  - id: review_security
+    agent: pi
+    permission: read
+    timeout: 20m
+    prompt: |
+      Review the pull request diff at {{steps.diff.dir}}/diff.patch
+      (title and body in {{steps.diff.dir}}/pr.json) for security issues only.
+      Return JSON: {"findings": [{"file", "line", "severity": "high|medium|low", "message"}]}.
+    output_schema: &findings
+      type: object
+      required: [findings]
+      properties:
+        findings:
+          type: array
+          items:
+            type: object
+            required: [file, severity, message]
+            properties:
+              file: { type: string }
+              line: { type: integer }
+              severity: { enum: [high, medium, low] }
+              message: { type: string }
+
+  - id: review_correctness
+    agent: claude
+    permission: read
+    timeout: 20m
+    prompt: |
+      Review the pull request diff at {{steps.diff.dir}}/diff.patch
+      (title and body in {{steps.diff.dir}}/pr.json) for correctness bugs only.
+      Return JSON: {"findings": [{"file", "line", "severity": "high|medium|low", "message"}]}.
+    output_schema: *findings
+
+  - id: merge
+    timeout: 1m
+    run: |
+      jq -n --slurpfile s "$POTOK_STEP_REVIEW_SECURITY_OUTPUT" --slurpfile c "$POTOK_STEP_REVIEW_CORRECTNESS_OUTPUT" '
+        (($s[0].findings | map(. + {area: "security"})) + ($c[0].findings | map(. + {area: "correctness"})))
+        | {findings: ., count: length}' > "$POTOK_OUTPUT"
+    output_schema:
+      type: object
+      required: [findings, count]
+      properties: { findings: { type: array }, count: { type: integer } }
+
+  # Posts: one attempt only, so a retry never posts twice.
+  - id: post
+    if: steps.merge.output.count != 0
+    timeout: 2m
+    run: |
+      {
+        echo "### Automated review"
+        jq -r '.findings[] | "- **\(.severity)** [\(.area)] `\(.file):\(.line // "?")` \(.message)"' "$POTOK_STEP_MERGE_OUTPUT"
+      } > "$POTOK_STEP_DIR/comment.md"
+      gh pr comment "$POTOK_INPUT_PR" --body-file "$POTOK_STEP_DIR/comment.md"
