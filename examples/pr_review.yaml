@@ -15,6 +15,7 @@ steps:
       gh pr diff "$POTOK_INPUT_PR" --name-only > "$POTOK_STEP_DIR/files.txt"
 
   - id: review_security
+    depends_on: [diff]
     agent: pi
     permission: read
     timeout: 20m
@@ -38,6 +39,7 @@ steps:
               message: { type: string }
 
   - id: review_correctness
+    depends_on: [diff]
     agent: claude
     permission: read
     timeout: 20m
