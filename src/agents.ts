@@ -17,6 +17,7 @@ export interface Parsed {
   usage: Usage | null;
   completed: boolean; // the agent's own end event was seen
   denied?: string[]; // tools the agent was refused: worth surfacing, not a failure of the turn
+  sessionId?: string; // set by agents that pick the id themselves; the re-ask resumes it
 }
 
 // edit: the agent's usual tools; read: only tools that read files, no shell (design.md,
@@ -44,6 +45,9 @@ interface Adapter {
 function protect(prompt: string): string {
   return /^[-@/]/.test(prompt) ? ` ${prompt}` : prompt;
 }
+
+// For agents without a schema flag: the schema goes in the prompt, and the check reads the fenced block.
+const withSchema = (prompt: string, schema?: string) => (schema ? `${prompt}\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n${schema}` : prompt);
 
 export type Json = Record<string, unknown>;
 
@@ -147,7 +151,7 @@ export const agents = {
       "--session-id", o.sessionId,
     ],
     // pi has no schema flag, so the schema goes in the prompt.
-    stdin: (prompt: string, schema?: string) => protect(schema ? `${prompt}\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n${schema}` : prompt),
+    stdin: (prompt: string, schema?: string) => protect(withSchema(prompt, schema)),
     // The last assistant message is the answer; pi exits 0 on a model error.
     parse: (out) => {
       let final = "";
