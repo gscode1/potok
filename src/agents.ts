@@ -133,7 +133,7 @@ export const agents = {
       "--session-id", o.sessionId,
     ],
     // pi has no schema flag, so the schema goes in the prompt.
-    stdin: (prompt: string, schema?: string) => protect(schema ? `${prompt}\n\nEnd your answer with one JSON value matching this JSON Schema:\n${schema}` : prompt),
+    stdin: (prompt: string, schema?: string) => protect(schema ? `${prompt}\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n${schema}` : prompt),
     // The last assistant message is the answer; pi exits 0 on a model error.
     parse: (out) => {
       let final = "";

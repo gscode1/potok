@@ -318,7 +318,7 @@ test("--schema: pi's answer parsed whole, or its last fenced block; the schema i
   const r = await whole.run("--schema", whole.schemaFile);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, '{"word":"fig","n":3}\n');
-  assert.match(whole.stdin(), /^ \/say done\n\nEnd your answer with one JSON value matching this JSON Schema:\n\{"type":"object"/);
+  assert.match(whole.stdin(), /^ \/say done\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n\{"type":"object"/);
   const fenced = setup({ FAKE_STREAM: piAnswer('Here:\n```json\n{"word":"no"}\n```\nand\n```json\n{"word":"kiwi","n":4}\n```\n') }, "pi");
   const r2 = await fenced.run("--schema", fenced.schemaFile);
   assert.equal(r2.code, 0, r2.stderr);
