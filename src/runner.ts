@@ -186,11 +186,13 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     skipRest(c?.step.n ?? 0, c ? `after ${c.step.id} failed (${error})` : `the run failed (${error})`);
     exitCode = finish(error, message, c);
     if (c?.pid) killing = killTree(c.pid);
+    if (c && existsSync(c.dir)) writeJson(join(c.dir, "output.json"), null); // the error may be that it could not be created
   };
+  // SIGHUP too: closing the terminal must not leave the steps running.
   const onSignal = (sig: NodeJS.Signals) => {
     if (!ended) abort("killed", `stopped by ${sig}`);
   };
-  const signals = ["SIGTERM", "SIGINT"] as const;
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   for (const sig of signals) process.on(sig, onSignal);
 
   // The variables every step, verify and agent call sees (design.md, Passing values).

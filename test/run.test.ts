@@ -175,6 +175,17 @@ test("SIGTERM: end events and summary first, then the tree dies", T, async () =>
   assert.ok(!existsSync(join(run!, "../lock")));
 });
 
+test("SIGHUP ends the run like SIGTERM, and the killed step's output.json is null", T, async () => {
+  const s = setup(`name: hup\nsteps:\n  - id: a\n    run: ${JSON.stringify(HANG)}\n`);
+  const r = start(s);
+  const pid = await grandchild(s);
+  r.child.kill("SIGHUP");
+  assert.equal(await r.done, 1);
+  assert.match(r.out().trim().split("\n").at(-1)!, /^potok: hup failed at a \(killed\) after \d+s: stopped by SIGHUP · run /);
+  await waitFor("the grandchild to die", () => !alive(pid));
+  assert.equal(readFileSync(join(runDirs(s.home)[0]!, "steps/01-a/output.json"), "utf8").trim(), "null");
+});
+
 test("an internal error ends the current step and names it in the summary", T, () => {
   // Step b's folder cannot be created.
   const s = setup(`name: oops\nsteps:\n  - id: a\n    run: chmod 500 "$POTOK_RUN_DIR/steps"\n  - id: b\n    run: "true"\n  - id: c\n    run: "true"\n`);
