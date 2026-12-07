@@ -5,7 +5,7 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, st
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, NO_READ, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
+import { agents, NO_READ, type Adapter, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
 import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
@@ -119,11 +119,11 @@ interface Signals {
 
 // Runs the agent in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], input: string, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
+function run(argv: string[], env: NodeJS.ProcessEnv, input: string, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
   const end: Ending = { code: null, signal: null, timedOut: false, idle: false, killed: false };
   let child: ChildProcess;
   try {
-    child = spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["pipe", out, out], env: agentEnv() });
+    child = spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["pipe", out, out], env });
   } catch (err) { // e.g. E2BIG for a huge prompt
     return Promise.resolve({ ...end, spawnError: (err as Error).message });
   }
@@ -174,10 +174,10 @@ function run(argv: string[], input: string, cwd: string, out: number, deadline: 
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
-function decide(o: Options, end: Ending, parsed: Parsed, out: string): [ErrorKind | null, string] {
+function decide(o: Options, end: Ending, parsed: Parsed, out: string, cleanExit?: boolean): [ErrorKind | null, string] {
   if (end.spawnError) return ["spawn_error", `could not start ${o.agent}: ${end.spawnError}`];
-  // A finished answer stands even when a kill or the deadline came after it.
-  if (parsed.completed && !parsed.error) return [null, ""];
+  // A finished answer stands even when a kill or the deadline came after it, unless the agent may still be working.
+  if (parsed.completed && !parsed.error && (!cleanExit || end.code === 0)) return [null, ""];
   if (end.killed) return ["killed", KILLED];
   if (end.timedOut) return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`];
   if (end.idle) return ["idle_timeout", `no output for ${o.idleTimeout}; the agent's process tree was killed`];
@@ -216,14 +216,14 @@ export async function agentCommand(args: string[]): Promise<number> {
     keepAwake(process.pid);
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
     const deadline = Date.now() + o.timeoutMs;
-    const adapter = agents[o.agent];
+    const adapter: Adapter = agents[o.agent];
     const outFile = join(o.dir, "out.jsonl");
     const out = openSync(outFile, "w", 0o600);
     // A re-ask appends to the same out.jsonl; each call is parsed from its own bytes.
     const call = async (resume: boolean, tools: Tools, input: string) => {
       const from = fstatSync(out).size;
-      const argv = adapter.argv({ sessionId, resume, tools, model: o.model, schema: o.schema?.text });
-      const end = await run(argv, input, o.cwd, out, deadline, o.idleMs, signals);
+      const opts = { sessionId, resume, tools, model: o.model, schema: o.schema?.text, dir: o.dir };
+      const end = await run(adapter.argv(opts), { ...agentEnv(), ...adapter.env?.(opts) }, input, o.cwd, out, deadline, o.idleMs, signals);
       const text = readFileSync(outFile).subarray(from).toString("utf8");
       let parsed: Parsed;
       try {
@@ -231,7 +231,7 @@ export async function agentCommand(args: string[]): Promise<number> {
       } catch (err) {
         parsed = { final: "", answer: "", error: `could not parse ${o.agent} output: ${(err as Error).message}`, usage: null, completed: false };
       }
-      return { end, parsed, text, decided: decide(o, end, parsed, text) };
+      return { end, parsed, text, decided: decide(o, end, parsed, text, adapter.cleanExit) };
     };
     const first = await call(false, o.permission, adapter.stdin(o.prompt, o.schema?.text));
     sessionId = first.parsed.sessionId || sessionId;

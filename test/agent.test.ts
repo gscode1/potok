@@ -30,6 +30,12 @@ const agyBadModel = fixture("agy-bad-model.jsonl");
 const agyKilled = fixture("agy-killed.jsonl");
 const agySchemaFirst = fixture("agy-schema-first.jsonl");
 const agyReask = fixture("agy-reask.jsonl");
+// Recorded from real opencode 2.4.4 calls with potok's argv; paths scrubbed to /work/repo and /home/user.
+// opencode-schema-first and opencode-reask are the two calls of one forced re-ask; opencode-killed got SIGTERM while
+// a background shell job held the turn open after its `stop`; opencode-background waited for its job, then stopped.
+const ocOk = fixture("opencode-ok.jsonl");
+const ocTool = fixture("opencode-tool.jsonl");
+const ocKilled = fixture("opencode-killed.jsonl");
 const SCHEMA = { type: "object", properties: { word: { type: "string" }, n: { type: "integer" } }, required: ["word", "n"], additionalProperties: false };
 
 interface Result {
@@ -50,7 +56,7 @@ function setup(env: Record<string, string> = {}, agent = "claude") {
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, POTOK_CODEX_BIN: fake, POTOK_AGY_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, POTOK_CODEX_BIN: fake, POTOK_AGY_BIN: fake, POTOK_OPENCODE_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
   const schemaFile = join(tmp, "out.schema.json");
   writeFileSync(schemaFile, JSON.stringify(SCHEMA, null, 2));
   const start = (...extra: string[]) => {
@@ -712,5 +718,127 @@ test("agentEnv drops agy's nesting markers, keeps its login and config", () => {
   const markers = ["AGENT", "AGENTAPI_EXE", "CONVERSATION_ID", "CSRF_TOKEN", "LS_ADDRESS", "LS_VERSION", "SOURCE_METADATA", "TRAJECTORY_ID"];
   const kept = { ANTIGRAVITY_APP_DATA_DIR: "/d", ANTIGRAVITY_PROJECT_ID: "p", AGY_ADC_AUTH: "1", AGY_LLM_GATEWAY_API_KEY: "k", GEMINI_API_KEY: "k" };
   const env = agentEnv({ ...Object.fromEntries(markers.map((m) => [`ANTIGRAVITY_${m}`, "x"])), ...kept });
+  assert.deepEqual(Object.keys(env).sort(), [...Object.keys(kept), "GIT_TERMINAL_PROMPT"].sort());
+});
+
+const ocLines = (file: string) => readFileSync(file, "utf8").trim().split("\n");
+const ocSession = (file: string): string => JSON.parse(ocLines(file)[0]!).sessionID;
+// FAKE_RUN keeps the OPENCODE_ variables of the environment opencode got, the last call's.
+const ocEnvFile = () => join(mkdtempSync(join(tmpdir(), "potok-env-")), "env.txt");
+const ocEnvOf = (file: string): Record<string, string> =>
+  Object.fromEntries(readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("OPENCODE_")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+const ocPermission = (env: Record<string, string>): unknown => JSON.parse(env.OPENCODE_CONFIG_CONTENT!).permission;
+
+test("opencode: last message on stdout, its session id, tokens and cost; permissions and config in the environment", T, async () => {
+  const file = ocEnvFile();
+  const t = setup({ FAKE_STREAM: ocOk, FAKE_RUN: `env > ${file}`, OPENCODE_CONFIG: "/x/opencode.json", OPENCODE_PERMISSION: '{"*":"allow"}', OPENCODE_CONFIG_CONTENT: "{}", OPENCODE_CONFIG_DIR: "/x" }, "opencode");
+  const r = await t.run("--model", "deepseek/deepseek-flash");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "pong\n");
+  const res = t.result();
+  assert.equal(res.session_id, ocSession(ocOk));
+  assert.deepEqual(res.tokens, { input: 3712 + 6016, output: 3 });
+  assert.ok(res.cost && res.cost > 0);
+  assert.deepEqual(t.argv(), ["run", "--standalone", "--auto", "--archived", "--format", "json", "-m", "deepseek/deepseek-flash"]);
+  assert.equal(t.stdin(), " /say done"); // a leading slash would run an opencode command
+  const env = ocEnvOf(file);
+  // Inherited overrides are gone; potok's own config folder and permissions are set.
+  assert.equal(env.OPENCODE_CONFIG, undefined);
+  assert.equal(env.OPENCODE_PERMISSION, undefined);
+  assert.equal(env.OPENCODE_CONFIG_DIR, join(t.dir, "opencode-config"));
+  assert.equal(env.OPENCODE_DISABLE_FILEWATCHER, "1");
+  assert.equal(env.OPENCODE_CONFIG_PROJECT_DISABLE, undefined); // edit keeps the repo's opencode config
+  assert.deepEqual(ocPermission(env), { "automation_*": "deny" });
+});
+
+test("opencode --permission read: an allowlist of the file-reading tools, repo config off", T, async () => {
+  const file = ocEnvFile();
+  // An inherited 0 would turn the repo's config and plugins back on.
+  const t = setup({ FAKE_STREAM: ocOk, FAKE_RUN: `env > ${file}`, OPENCODE_CONFIG_PROJECT_DISABLE: "0" }, "opencode");
+  assert.equal((await t.run("--permission", "read")).code, 0);
+  const env = ocEnvOf(file);
+  assert.deepEqual(ocPermission(env), { "*": "deny", read: "allow", glob: "allow", grep: "allow" });
+  assert.equal(env.OPENCODE_CONFIG_PROJECT_DISABLE, "1");
+});
+
+test("opencode: a bad model is agent_error; a stream cut after a tool step or a length stop fails, naming the reason", T, async () => {
+  const s = setup({ FAKE_STREAM: fixture("opencode-bad-model.jsonl"), FAKE_EXIT: "1" }, "opencode");
+  assert.equal((await s.run()).code, 1);
+  assert.equal(s.result().error, "agent_error");
+  assert.equal(s.result().message, "Model unavailable: deepseek/nonexistent-9");
+  const cut = setup({ FAKE_STREAM: streamFile(ocLines(ocTool).slice(0, 3)) }, "opencode");
+  assert.equal((await cut.run()).code, 1);
+  assert.equal(cut.result().error, "agent_error");
+  assert.equal(cut.result().message, "the turn ended with reason tool-calls");
+  const length = streamFile(ocLines(ocOk).map((l) => l.replace('"reason":"stop"', '"reason":"length"')));
+  const l = setup({ FAKE_STREAM: length }, "opencode");
+  assert.equal((await l.run()).code, 1);
+  assert.equal(l.result().message, "response truncated: output token limit reached");
+  // An error the turn went on from is not its end.
+  const retried = setup({ FAKE_STREAM: streamFile([...ocLines(fixture("opencode-bad-model.jsonl")), ...ocLines(ocOk)]) }, "opencode");
+  assert.equal((await retried.run()).code, 0);
+  const noEnd = setup({ FAKE_STREAM: streamFile(ocLines(ocTool).slice(0, 2)) }, "opencode");
+  assert.equal((await noEnd.run()).code, 1);
+  assert.match(noEnd.result().message, /opencode ended without a final event \(exit 0\)/);
+});
+
+test("opencode: a missing binary is a spawn_error", T, async () => {
+  const s = setup({ POTOK_OPENCODE_BIN: "/nonexistent/opencode" }, "opencode");
+  assert.equal((await s.run()).code, 1);
+  assert.equal(s.result().error, "spawn_error");
+});
+
+test("opencode: a background job after stop holds the turn open; a later stop succeeds", T, async () => {
+  const s = setup({ FAKE_STREAM: fixture("opencode-background.jsonl") }, "opencode");
+  const r = await s.run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "Finished.\n");
+});
+
+test("opencode: a kill or the deadline after stop but before exit is not a success", T, async () => {
+  const k = setup({ FAKE_STREAM: ocKilled, FAKE_HANG: "1" }, "opencode");
+  const run = k.start();
+  const p = await k.pids();
+  process.kill(run.child.pid!, "SIGTERM");
+  assert.equal((await run.done).code, 1);
+  assert.equal(k.result().error, "killed");
+  await until(() => dead(p.agent) && dead(p.grandchild));
+  // No background_wait at all: the stop line was the last one, but opencode had not exited.
+  const t = setup({ FAKE_STREAM: ocOk, FAKE_HANG: "1" }, "opencode");
+  assert.equal((await t.run("--timeout", "1s")).code, 1);
+  assert.equal(t.result().error, "timeout");
+});
+
+test("--schema: the opencode re-ask forks the first call's session with every tool denied", T, async () => {
+  const pattern = join(mkdtempSync(join(tmpdir(), "potok-schema-")), "s.json");
+  writeFileSync(pattern, JSON.stringify({ type: "object", properties: { answer: { type: "string", pattern: "^four-[0-9]+$" } }, required: ["answer"] }));
+  const file = ocEnvFile();
+  const t = setup({ FAKE_STREAMS: [fixture("opencode-schema-first.jsonl"), fixture("opencode-reask.jsonl")].join(","), FAKE_RUN: `env > ${file}` }, "opencode");
+  const r = await t.run("--schema", pattern);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(t.output(), { answer: "four-4" });
+  const res = t.result();
+  assert.deepEqual(res.reask, { ok: true });
+  assert.deepEqual(res.tokens, { input: 9792 + 6683, output: 301 + 92 });
+  const first = ocSession(fixture("opencode-schema-first.jsonl"));
+  assert.equal(res.session_id, first);
+  assert.match(t.stdin(), /\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n\{"type":"object"/);
+  assert.deepEqual(t.argv(2).slice(-3), ["--session", first, "--fork"]);
+  const env = ocEnvOf(file); // the re-ask's, written last
+  assert.deepEqual(ocPermission(env), { "*": "deny" });
+  assert.equal(env.OPENCODE_CONFIG_PROJECT_DISABLE, "1");
+});
+
+test("--schema: an opencode session that cannot be forked is schema_invalid", T, async () => {
+  const s = setup({ FAKE_STREAMS: [ocOk, fixture("opencode-missing-session.jsonl")].join(","), FAKE_EXITS: "0,1" }, "opencode");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.equal(s.result().message, "the re-ask failed: Session not found");
+});
+
+test("agentEnv drops opencode's nesting markers and config overrides, keeps its login", () => {
+  const dropped = ["OPENCODE", "OPENCODE_SESSION_ID", "OPENCODE_TERMINAL", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"];
+  const kept = { OPENCODE_API_KEY: "k", OPENCODE_DISABLE_PROJECT_CONFIG: "1", DEEPSEEK_API_KEY: "k" };
+  const env = agentEnv({ ...Object.fromEntries(dropped.map((m) => [m, "x"])), ...kept });
   assert.deepEqual(Object.keys(env).sort(), [...Object.keys(kept), "GIT_TERMINAL_PROMPT"].sort());
 });
