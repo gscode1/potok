@@ -121,9 +121,9 @@ export const agents = {
         for (const d of (r.permission_denials ?? []) as Json[]) denied.push(String(d.tool_name));
       }
       const texts = results.map((r) => String(r.result ?? "")).filter(Boolean);
-      const last = results.at(-1);
+      // A follow-up result has no structured_output and may have no text.
       return {
-        final: texts.join("\n\n"), answer: String(last?.result ?? ""), structured: last?.structured_output ?? undefined,
+        final: texts.join("\n\n"), answer: texts.at(-1) ?? "", structured: results.findLast((r) => r.structured_output != null)?.structured_output,
         error: errors.length ? errors.join("; ") : null,
         // e.g. error_max_structured_output_retries
         schemaFailed: results.some((r) => /structured_output/.test(String(r.subtype))),
