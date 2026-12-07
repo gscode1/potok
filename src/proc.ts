@@ -81,8 +81,9 @@ export function keepAwake(pid: number): void {
 // from pi-projects src/proc.ts: agents must not believe they are nested in the
 // caller's agent, and git must not follow an inherited repository location.
 // Logins and config locations stay, so agents use the operator's own. agy's names are listed one by one: its
-// LS_ADDRESS and CSRF_TOKEN would point a nested agy at the parent's language server.
-const NESTED = /^(CLAUDECODE|AI_AGENT|AGENT|OPENCODE|OPENCODE_SESSION_ID|PI_CODING_AGENT|PI_SESSION_ID|PI_SESSION_FILE|CLAUDE_CODE_\w+|PI_CODING_AGENT_\w+|CODEX_(CI|SESSION_ID|THREAD_ID|TOOL_CALL_ID|VERSION|SANDBOX\w*)|ANTIGRAVITY_(AGENT|AGENTAPI_EXE|CONVERSATION_ID|CSRF_TOKEN|LS_ADDRESS|LS_VERSION|SOURCE_METADATA|TRAJECTORY_ID))$/;
+// LS_ADDRESS and CSRF_TOKEN would point a nested agy at the parent's language server. opencode's config variables
+// would add to or override potok's permissions for it.
+const NESTED = /^(CLAUDECODE|AI_AGENT|AGENT|OPENCODE|OPENCODE_(SESSION_ID|TERMINAL|CONFIG|CONFIG_CONTENT|CONFIG_DIR|PERMISSION)|PI_CODING_AGENT|PI_SESSION_ID|PI_SESSION_FILE|CLAUDE_CODE_\w+|PI_CODING_AGENT_\w+|CODEX_(CI|SESSION_ID|THREAD_ID|TOOL_CALL_ID|VERSION|SANDBOX\w*)|ANTIGRAVITY_(AGENT|AGENTAPI_EXE|CONVERSATION_ID|CSRF_TOKEN|LS_ADDRESS|LS_VERSION|SOURCE_METADATA|TRAJECTORY_ID))$/;
 const LOGIN = /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(?!\w*_FILE_DESCRIPTOR$)\w+|PI_CODING_AGENT_DIR|PI_CODING_AGENT_SESSION_DIR)$/;
 export function agentEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, GIT_TERMINAL_PROMPT: "0" };

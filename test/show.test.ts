@@ -134,8 +134,8 @@ test("show lists the run's inputs", T, () => {
   assert.doesNotMatch(s.p("show", s.p("log", "demo").stdout.split(" ")[0]!).stdout, /\ninputs:/); // none, no line
 });
 
-test("the transcript: text and tool calls from recorded claude, pi, codex and agy streams", T, () => {
-  const lines = (agent: "claude" | "pi" | "codex" | "agy", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
+test("the transcript: text and tool calls from recorded claude, pi, codex, agy and opencode streams", T, () => {
+  const lines = (agent: "claude" | "pi" | "codex" | "agy" | "opencode", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
   assert.deepEqual(lines("claude", "claude-bad-model.jsonl").at(-1)?.startsWith("✗ success: "), true);
   assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
@@ -146,6 +146,8 @@ test("the transcript: text and tool calls from recorded claude, pi, codex and ag
   assert.deepEqual(lines("agy", "agy-tool.jsonl"), ["→ run_command echo hi > note.txt", "done\n"]);
   assert.deepEqual(lines("agy", "agy-killed.jsonl"), ["→ run_command sleep 4242", "✗ interrupted"]);
   assert.match(lines("agy", "agy-bad-model.jsonl").at(-1)!, /^✗ invalid model selection/);
+  assert.deepEqual(lines("opencode", "opencode-tool.jsonl"), ["→ shell echo hi > note.txt", "Done."]);
+  assert.deepEqual(lines("opencode", "opencode-bad-model.jsonl"), ["✗ Model unavailable: deepseek/nonexistent-9"]);
   const denied = { event: "step_update", step_update: { step_type: "tool", state: "ERROR", tool_name: "write_file", tool_info: { error: { message: "Permission denied for write_file(/x)" } } } };
   assert.deepEqual(agents.agy.render(denied), ["✗ Permission denied for write_file(/x)"]);
   assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);

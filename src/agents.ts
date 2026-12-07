@@ -1,5 +1,6 @@
 // The agent adapter table: one plain entry per agent (design.md, Layer 1: Adapters).
-// from pi-projects src/agents.ts: the claude, pi, codex and agy entries, without thinking.
+// from pi-projects src/agents.ts: the claude, pi, codex, agy and opencode entries, without thinking.
+import { join } from "node:path";
 
 export interface Usage {
   input: number;
@@ -30,10 +31,13 @@ export interface ArgvOptions {
   tools: Tools;
   model?: string;
   schema?: string; // JSON Schema text
+  dir: string; // the call's folder
 }
 
-interface Adapter {
+export interface Adapter {
   argv(o: ArgvOptions): string[];
+  env?(o: ArgvOptions): Record<string, string>; // set on top of the agent environment, not in argv: a missing binary stays a spawn_error
+  cleanExit?: boolean; // the final event counts only once the agent exits 0
   // The prompt goes on stdin, so `ps` does not show it to other users.
   stdin(prompt: string, schema?: string): string;
   parse(out: string): Parsed;
@@ -101,6 +105,14 @@ const CODEX_TOOLS = {
 const agyDeny = (...kinds: string[]) => ["--settings", JSON.stringify({ permissions: { deny: kinds.map((k) => `${k}(*)`) } })];
 const AGY_EDIT = agyDeny("mcp");
 const AGY_NONE = agyDeny("command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp", "unsandboxed");
+
+// opencode's permission rules, last match wins. read allows only the file-reading tools: a deny list would leave Code
+// Mode's `execute`, whose automations run shell commands later from opencode's background service. edit denies those.
+const OPENCODE_PERMISSION = {
+  edit: { "automation_*": "deny" },
+  read: { "*": "deny", read: "allow", glob: "allow", grep: "allow" },
+  none: { "*": "deny" },
+};
 
 // Agents that refuse `permission: read`, and why (design.md, Permissions).
 export const NO_READ: Record<string, string> = {
@@ -290,6 +302,61 @@ export const agents = {
       if (step.step_type === "tool" && step.state === "ERROR") return [`✗ ${String((info.error as Json | undefined)?.message ?? "tool failed")}`];
       if (e.event !== "result") return [];
       return [...(r.response ? [String(r.response)] : []), ...(r.status === "SUCCESS" ? [] : [`✗ ${String(r.error || r.status)}`])];
+    },
+  },
+  opencode: {
+    // --standalone: a private server under this process, so killTree reaches its tools; the shared background service
+    // would not be. opencode picks the session id; the re-ask forks it, as a plain --session creates a missing one.
+    argv: (o) => [
+      process.env.POTOK_OPENCODE_BIN || "opencode", "run", "--standalone", "--auto", "--archived", "--format", "json",
+      ...(o.model ? ["-m", o.model] : []),
+      ...(o.resume ? ["--session", o.sessionId, "--fork"] : []),
+    ],
+    // An empty config folder replaces the operator's global one (MCP servers, plugins); read mode and the re-ask also
+    // skip the repo's opencode.json and .opencode/plugins, whose JS runs in-process. Startup takes 40 s with the file watcher.
+    env: (o) => ({
+      OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_CONFIG_DIR: join(o.dir, "opencode-config"),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: OPENCODE_PERMISSION[o.tools] }),
+      ...(o.tools === "edit" ? {} : { OPENCODE_CONFIG_PROJECT_DISABLE: "1" }),
+    }),
+    // A background job can follow the last `step_finish stop`, and opencode waits for it before it exits.
+    cleanExit: true,
+    stdin: (prompt: string, schema?: string) => protect(withSchema(prompt, schema)), // a leading / runs a command
+    // opencode has no end event: the turn is over when the last step event is a step_finish, which must say stop.
+    parse: (out) => {
+      let final = "";
+      let message = "";
+      let last: Json | undefined;
+      let sessionId: string | undefined;
+      const usage: Usage = { input: 0, output: 0, cost: 0 };
+      for (const e of events(out)) {
+        const p = (e.part ?? {}) as Json;
+        sessionId ??= typeof e.sessionID === "string" ? e.sessionID : undefined;
+        // An error counts only as the last of these, like the end of a step.
+        if (["step_start", "tool_use", "step_finish", "background_wait", "error"].includes(String(e.type))) last = e;
+        if (e.type === "text" && p.text) {
+          // a message's text parts together; the last message with text is the answer
+          final = p.messageID === message ? final + String(p.text) : String(p.text);
+          message = String(p.messageID);
+        } else if (e.type === "step_finish") {
+          const t = (p.tokens ?? {}) as Json;
+          const cache = (t.cache ?? {}) as Json;
+          usage.input += num(t.input) + num(cache.read) + num(cache.write);
+          usage.output += num(t.output) + num(t.reasoning);
+          usage.cost += num(p.cost);
+        }
+      }
+      const reason = last?.type === "step_finish" ? (last.part as Json).reason : undefined;
+      const error = last?.type === "error" ? String((last.error as Json | undefined)?.message ?? "error")
+        : reason === undefined || reason === "stop" ? null
+        : reason === "length" ? "response truncated: output token limit reached" : `the turn ended with reason ${String(reason)}`;
+      return { final, answer: final, error, usage: usage.input || usage.output ? usage : null, completed: Boolean(error) || reason === "stop", sessionId };
+    },
+    render: (e) => {
+      const p = (e.part ?? {}) as Json;
+      if (e.type === "tool_use") return [tool(p.tool, (p.state as Json | undefined)?.input)];
+      if (e.type === "text") return [String(p.text ?? "")];
+      return e.type === "error" ? [`✗ ${String((e.error as Json | undefined)?.message ?? "error")}`] : [];
     },
   },
 } satisfies Record<string, Adapter>;

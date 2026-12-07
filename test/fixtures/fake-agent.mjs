@@ -33,5 +33,5 @@ if (env.FAKE_HANG?.split(",").includes(String(n))) {
   writeFileSync(env.FAKE_PIDS, JSON.stringify({ agent: process.pid, grandchild: grandchild.pid }));
   setInterval(() => {}, 1 << 30);
 } else {
-  process.exitCode = Number(env.FAKE_EXIT ?? 0);
+  process.exitCode = Number(env.FAKE_EXITS?.split(",")[n - 1] ?? env.FAKE_EXIT ?? 0); // FAKE_EXITS: one per call
 }
