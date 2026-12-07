@@ -175,6 +175,17 @@ test("SIGTERM: end events and summary first, then the tree dies", T, async () =>
   assert.ok(!existsSync(join(run!, "../lock")));
 });
 
+test("an internal error ends the current step and names it in the summary", T, () => {
+  // Step b's folder cannot be created.
+  const s = setup(`name: oops\nsteps:\n  - id: a\n    run: chmod 500 "$POTOK_RUN_DIR/steps"\n  - id: b\n    run: "true"\n  - id: c\n    run: "true"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout.trim().split("\n").at(-1)!, /^potok: oops failed at b \(internal\) after \d+s: Error: EACCES/);
+  assert.deepEqual(events(runDirs(s.home)[0]!).slice(-3).map((e) => [e.type, e.step, e.status, e.error]), [
+    ["step_end", "b", "failed", "internal"], ["step_end", "c", "skipped", null], ["run_end", undefined, "failed", "internal"],
+  ]);
+});
+
 test("a lost run: no run_end, and the next run kills its surviving step", T, async () => {
   const s = setup(`
 name: lost

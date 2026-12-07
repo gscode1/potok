@@ -152,7 +152,8 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const values: Values = { inputs, steps: {} };
   const counts = { ran: 0, skipped: 0, cost: 0 };
   const failures: string[] = []; // failed with continue_on_error
-  let current: { step: Step; attempt: number; pid?: number } | undefined;
+  // The step in progress, from its folder to its output: a signal or an internal error ends it.
+  let current: { step: Step; attempt: number; dir: string; pid?: number } | undefined;
   let ended = false;
   let killing: Promise<void> | undefined;
 
@@ -179,17 +180,18 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
 
   // The end events and summary come first: pi-tick sends SIGKILL after its grace.
   let exitCode = 1;
-  const onSignal = (sig: NodeJS.Signals) => {
-    if (ended) return;
-    const message = `stopped by ${sig}`;
+  const abort = (error: "killed" | "internal", message: string) => {
     const c = current;
-    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
-    skipRest(c ? c.step.n : Object.keys(values.steps).length, c ? `after ${c.step.id} was killed` : "the run was killed");
-    exitCode = finish("killed", message, c);
+    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error, message, ms: null, tokens: null, cost: null });
+    skipRest(c?.step.n ?? 0, c ? `after ${c.step.id} failed (${error})` : `the run failed (${error})`);
+    exitCode = finish(error, message, c);
     if (c?.pid) killing = killTree(c.pid);
   };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (!ended) abort("killed", `stopped by ${sig}`);
+  };
+  const signals = ["SIGTERM", "SIGINT"] as const;
+  for (const sig of signals) process.on(sig, onSignal);
 
   // The variables every step, verify and agent call sees (design.md, Passing values).
   const stepEnv = (dir: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
@@ -206,7 +208,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const outFile = join(adir, "out.log");
     const outputFile = join(adir, "output.json");
     const end = await spawnStep(["/bin/sh", "-c", step.run!], resolve(repo.root, step.cwd ?? "."), stepEnv(dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, (pid) => {
-      current = { step, attempt, pid };
+      current!.pid = pid;
       emit({ type: "step_start", step: step.id, attempt, pid, pid_start: processStart(pid) });
     });
     const fail = (error: string, message: string): Outcome => ({ status: "failed", error, message, output: null });
@@ -236,7 +238,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
     ];
     const started = (event: string) => (pid: number) => {
-      current = { step, attempt, pid };
+      current!.pid = pid;
       emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent } : {}) });
     };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
@@ -264,6 +266,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     for (const step of wf.steps) {
       if (ended) break;
       const dir = join(runDir, "steps", `${String(step.n).padStart(2, "0")}-${step.id}`);
+      current = { step, attempt: 1, dir };
       mkdirSync(dir, { mode: 0o700 });
       if (step.if && !holds(step.if, values)) {
         writeJson(join(dir, "output.json"), null);
@@ -280,7 +283,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       let o: Outcome | undefined;
       let attempt = 0;
       while (attempt < step.attempts) {
-        attempt++;
+        current.attempt = ++attempt;
         const adir = join(dir, `attempt-${attempt}`);
         mkdirSync(adir, { mode: 0o700 });
         const t = Date.now();
@@ -288,7 +291,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         const verifyTail = o && tail(join(dir, `attempt-${attempt - 1}`, "verify.log"), 4096);
         const retry = o ? `\n\n## Previous attempt failed\n\n${o.error}: ${o.message}\n${verifyTail ? `\nThe last 4 KB of the verify output:\n\n\`\`\`\n${verifyTail}\n\`\`\`\n` : ""}` : "";
         o = step.agent ? await agentAttempt(step, attempt, dir, adir, prompt + retry) : await shellAttempt(step, attempt, dir, adir);
-        current = undefined;
+        current.pid = undefined;
         if (ended) break;
         const ms = Date.now() - t;
         counts.cost += o.cost ?? 0;
@@ -308,16 +311,14 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         exitCode = finish(o.error, o.message, { step, attempt });
       }
     }
+    current = undefined;
     if (!ended) exitCode = finish(null);
   } catch (err) {
-    const message = (err as Error).stack ?? String(err);
-    if (!ended) exitCode = finish("internal", message, current);
-    if (current?.pid) killing = killTree(current.pid);
+    if (!ended) abort("internal", (err as Error).stack ?? String(err));
   } finally {
     // Until the kill is done, so a second signal does not end potok halfway through it.
     await killing;
-    process.off("SIGTERM", onSignal);
-    process.off("SIGINT", onSignal);
+    for (const sig of signals) process.off(sig, onSignal);
   }
   return exitCode;
 }
