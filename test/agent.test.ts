@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { agentEnv } from "../src/proc.ts";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 const fixture = (name: string) => new URL(`fixtures/${name}`, import.meta.url).pathname;
@@ -17,6 +18,10 @@ const piModelError = fixture("pi-model-error.jsonl");
 // Recorded from real claude calls with --json-schema: a first call, then a --resume with --tools "".
 const schemaOkStream = fixture("claude-schema-ok.jsonl");
 const reaskOkStream = fixture("claude-reask-ok.jsonl");
+// Recorded from real codex 0.174.0 calls with potok's argv; paths scrubbed to /work/repo.
+const codexOk = fixture("codex-ok.jsonl");
+const codexBadModel = fixture("codex-bad-model.jsonl");
+const codexKilled = fixture("codex-killed.jsonl");
 const SCHEMA = { type: "object", properties: { word: { type: "string" }, n: { type: "integer" } }, required: ["word", "n"], additionalProperties: false };
 
 interface Result {
@@ -37,7 +42,7 @@ function setup(env: Record<string, string> = {}, agent = "claude") {
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, POTOK_CODEX_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
   const schemaFile = join(tmp, "out.schema.json");
   writeFileSync(schemaFile, JSON.stringify(SCHEMA, null, 2));
   const start = (...extra: string[]) => {
@@ -495,4 +500,107 @@ test("--idle-timeout: the re-ask gets its own idle clock", T, async () => {
   const r = await s.run("--schema", s.schemaFile, "--idle-timeout", "2s");
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(s.result().reask, { ok: true });
+});
+
+const codexLines = () => readFileSync(codexOk, "utf8").trim().split("\n");
+function codexAnswer(text: string): string {
+  const lines = codexLines();
+  return streamFile(lines.map((l) => (l.includes('"agent_message"') ? JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text } }) : l)));
+}
+const CODEX_READ = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "shell_environment_policy.inherit=core", "-c", 'web_search="disabled"'];
+const has = (argv: string[], part: string[]) => argv.some((_, i) => part.every((p, j) => argv[i + j] === p));
+
+test("codex: last agent message on stdout, thread id as session, no cost", T, async () => {
+  const s = setup({ FAKE_STREAM: codexOk }, "codex");
+  const r = await s.run("--model", "gpt-6-luna");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "pong\n");
+  const res = s.result();
+  assert.equal(res.session_id, JSON.parse(codexLines()[0]!).thread_id);
+  assert.deepEqual(res.tokens, { input: 13182, output: 5 }); // input_tokens already counts the cached ones
+  assert.equal(res.cost, null);
+  const argv = s.argv();
+  assert.deepEqual(argv.slice(0, 3), ["exec", "--json", "--ignore-user-config"]);
+  assert.ok(argv.includes("--dangerously-bypass-approvals-and-sandbox"));
+  assert.ok(!has(argv, CODEX_READ));
+  assert.equal(argv[argv.indexOf("-m") + 1], "gpt-6-luna");
+  assert.equal(argv.at(-1), "-");
+  assert.ok(!argv.some((a) => a.includes("say done")));
+  assert.equal(s.stdin(), "/say done");
+});
+
+test("codex --permission read: the read-only sandbox, no web search", T, async () => {
+  const s = setup({ FAKE_STREAM: codexOk }, "codex");
+  assert.equal((await s.run("--permission", "read")).code, 0);
+  const argv = s.argv();
+  assert.ok(has(argv, CODEX_READ));
+  assert.ok(!argv.includes("--dangerously-bypass-approvals-and-sandbox") && !argv.includes("resume") && !argv.includes("shell_tool"));
+});
+
+test("codex: a bad model fails with exit 0 or 1; warning items and survived errors do not", T, async () => {
+  for (const exit of ["0", "1"]) {
+    const s = setup({ FAKE_STREAM: codexBadModel, FAKE_EXIT: exit }, "codex");
+    assert.equal((await s.run()).code, 1);
+    assert.equal(s.result().error, "agent_error");
+    assert.match(s.result().message, /^The 'nonexistent-9' model is not supported/);
+  }
+  const [started, ...rest] = codexLines();
+  const warning = JSON.stringify({ type: "item.completed", item: { id: "item_9", type: "error", message: "`[features].x` is deprecated" } });
+  const retry = JSON.stringify({ type: "error", message: "Reconnecting... 1/5" });
+  const s = setup({ FAKE_STREAM: streamFile([started!, warning, retry, ...rest]) }, "codex");
+  const r = await s.run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "pong\n");
+});
+
+test("codex: no turn.completed fails; at the deadline it is a timeout", T, async () => {
+  const s = setup({ FAKE_STREAM: streamFile(codexLines().slice(0, -1)) }, "codex");
+  assert.equal((await s.run()).code, 1);
+  assert.match(s.result().message, /codex ended without a final event \(exit 0\)/);
+  const retry = JSON.stringify({ type: "error", message: "Reconnecting... 1/5" });
+  const t = setup({ FAKE_STREAM: streamFile([...readFileSync(codexKilled, "utf8").trim().split("\n"), retry]), FAKE_HANG: "1" }, "codex");
+  const r = t.start("--timeout", "1s");
+  const p = await t.pids();
+  assert.equal((await r.done).code, 1);
+  assert.equal(t.result().error, "timeout");
+  await until(() => dead(p.agent) && dead(p.grandchild));
+});
+
+test("--schema: codex gets the schema in the prompt and answers in a fenced block", T, async () => {
+  const s = setup({ FAKE_STREAM: codexAnswer('Here:\n```json\n{"word":"fig","n":3}\n```') }, "codex");
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.output(), { word: "fig", n: 3 });
+  assert.match(s.stdin(), /^\/say done\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n\{"type":"object"/);
+  assert.ok(!s.argv().includes("--output-schema"));
+});
+
+test("--schema: the codex re-ask resumes the thread from the first stream, sandboxed and without a shell", T, async () => {
+  const s = setup({ FAKE_STREAMS: [codexOk, codexAnswer('{"word":"fig","n":3}')].join(",") }, "codex");
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  const res = s.result();
+  assert.deepEqual(res.reask, { ok: true });
+  assert.equal(res.cost, null);
+  assert.deepEqual(res.tokens, { input: 2 * 13182, output: 2 * 5 });
+  const thread = JSON.parse(codexLines()[0]!).thread_id;
+  assert.equal(res.session_id, thread);
+  const argv = s.argv(2);
+  assert.deepEqual(argv.slice(0, 2), ["exec", "resume"]);
+  assert.deepEqual(argv.slice(-2), [thread, "-"]);
+  assert.ok(has(argv, CODEX_READ));
+  assert.ok(has(argv, ["--disable", "shell_tool", "--disable", "unified_exec"]));
+  assert.ok(!argv.includes("--dangerously-bypass-approvals-and-sandbox"));
+});
+
+test("--schema: a codex thread that cannot be resumed is schema_invalid", T, async () => {
+  const s = setup({ FAKE_STREAMS: `${codexOk},`, FAKE_EXIT: "1", FAKE_TEXT: "Error: thread/resume: thread/resume failed: no rollout found for thread id x" }, "codex");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /^the re-ask failed: codex ended without a final event \(exit 1\): .*no rollout found/);
+});
+
+test("agentEnv drops codex's nesting markers, keeps its login and home", () => {
+  const env = agentEnv({ CODEX_THREAD_ID: "t", CODEX_SESSION_ID: "s", CODEX_CI: "1", CODEX_SANDBOX: "seatbelt", CODEX_SANDBOX_NETWORK_DISABLED: "1", CODEX_HOME: "/h", CODEX_API_KEY: "k", OPENAI_API_KEY: "k" });
+  assert.deepEqual(Object.keys(env).sort(), ["CODEX_API_KEY", "CODEX_HOME", "GIT_TERMINAL_PROMPT", "OPENAI_API_KEY"]);
 });

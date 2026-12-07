@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a25209-7f4d-7800-882e-70199ee34d50"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the exact command in the foreground and wait for it to finish."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'sleep 600'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
