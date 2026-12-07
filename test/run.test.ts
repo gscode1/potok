@@ -170,7 +170,7 @@ test("SIGTERM: end events and summary first, then the tree dies", T, async () =>
   const [run] = runDirs(s.home);
   const ev = events(run!);
   assert.deepEqual(ev.slice(-3).map((e) => [e.type, e.step, e.status, e.error]), [
-    ["step_end", "a", "failed", "killed"], ["step_end", "b", "skipped", null], ["run_end", undefined, "failed", "killed"],
+    ["step_end", "a", "failed", "killed"], ["step_end", "b", "skipped", null], ["run_end", "a", "failed", "killed"],
   ]);
   assert.ok(!existsSync(join(run!, "../lock")));
 });
@@ -193,7 +193,7 @@ test("an internal error ends the current step and names it in the summary", T, (
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout.trim().split("\n").at(-1)!, /^potok: oops failed at b \(internal\) after \d+s: Error: EACCES/);
   assert.deepEqual(events(runDirs(s.home)[0]!).slice(-3).map((e) => [e.type, e.step, e.status, e.error]), [
-    ["step_end", "b", "failed", "internal"], ["step_end", "c", "skipped", null], ["run_end", undefined, "failed", "internal"],
+    ["step_end", "b", "failed", "internal"], ["step_end", "c", "skipped", null], ["run_end", "b", "failed", "internal"],
   ]);
 });
 
@@ -276,4 +276,214 @@ test("run folders are private and hold no environment", T, () => {
   }
   const all = spawnSync("grep", ["-rl", canary, join(run!, "..")], { encoding: "utf8" });
   assert.equal(all.stdout, "");
+});
+
+// Parallel steps (design.md, Parallel steps). Barriers wait on marker files or on events, with a bound.
+const waitIn = (cond: string, then: string) => `for i in $(seq 200); do ${cond} && ${then}; sleep 0.05; done; exit 9`;
+const ended = (step: string, status: string) => `grep -q '"step":"${step}","attempt":1,"status":"${status}"' "$POTOK_RUN_DIR/events.jsonl"`;
+const ends = (run: string) => events(run).filter((e) => e.type === "step_end").map((e) => [e.step, e.status, e.error, e.attempt]);
+const last = (out: string) => out.trim().split("\n").at(-1)!;
+
+test("steps without a dependency between them run side by side; a default step waits for both", T, () => {
+  const s = setup(`
+name: par
+steps:
+  - id: a
+    depends_on: []
+    run: |
+      touch "$POTOK_RUN_DIR/a"; ${waitIn(`[ -e "$POTOK_RUN_DIR/b" ]`, "exit 0")}
+  - id: b
+    depends_on: []
+    run: |
+      touch "$POTOK_RUN_DIR/b"; ${waitIn(`[ -e "$POTOK_RUN_DIR/a" ]`, "exit 0")}
+  - id: c
+    run: |
+      echo "{\\"a\\": \\"$POTOK_STEP_A_STATUS\\", \\"b\\": \\"$POTOK_STEP_B_STATUS\\"}" > "$POTOK_OUTPUT"
+  - id: d
+    if: steps.c.status == failed
+    run: "true"
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /^potok: par ok in \d+s · 3 ran, 1 skipped · run /);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(JSON.parse(readFileSync(join(run!, "steps/03-c/output.json"), "utf8")), { a: "ok", b: "ok" });
+  assert.equal(events(run!).at(-1)!.step, null);
+});
+
+test("a step sees only the variables of steps it waits for", T, () => {
+  const s = setup(`
+name: env
+steps:
+  - id: a
+    depends_on: []
+    run: "true"
+  - id: b
+    depends_on: []
+    run: |
+      ${waitIn(ended("a", "ok"), "exit 0")}
+  - id: c
+    depends_on: [b]
+    run: |
+      echo "{\\"a\\": \\"\${POTOK_STEP_A_STATUS-none}\\", \\"b\\": \\"$POTOK_STEP_B_STATUS\\"}" > "$POTOK_OUTPUT"
+`);
+  assert.equal(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo }).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDirs(s.home)[0]!, "steps/03-c/output.json"), "utf8")), { a: "none", b: "ok" });
+});
+
+test("at most 4 steps run at a time, started in file order", T, () => {
+  const ids = ["s1", "s2", "s3", "s4", "s5", "s6"];
+  const s = setup(`name: four\nsteps:\n${ids.map((id) => `  - id: ${id}\n    depends_on: []\n    run: "true"\n`).join("")}`);
+  assert.equal(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo }).status, 0);
+  const ev = events(runDirs(s.home)[0]!).filter((e) => e.type === "step_start" || e.type === "step_end");
+  let open = 0;
+  let most = 0;
+  for (const e of ev) most = Math.max(most, (open += e.type === "step_start" ? 1 : -1));
+  assert.equal(most, 4);
+  assert.deepEqual(ev.slice(0, 4).map((e) => [e.type, e.step]), ids.slice(0, 4).map((id) => ["step_start", id]));
+  assert.deepEqual(ev.filter((e) => e.type === "step_start").map((e) => e.step), ids);
+});
+
+test("a failure lets running steps finish without new attempts, and starts nothing more", T, () => {
+  const s = setup(`
+name: drain
+steps:
+  - id: a
+    depends_on: []
+    run: exit 3
+  - id: b
+    depends_on: []
+    attempts: 3
+    run: |
+      ${waitIn(ended("a", "failed"), "exit 4")}
+  - id: c
+    depends_on: []
+    run: |
+      ${waitIn(ended("a", "failed"), `echo '{"c": 1}' > "$POTOK_OUTPUT" && exit 0`)}
+  - id: d
+    depends_on: [c]
+    run: "true"
+  - id: e
+    run: "true"
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1);
+  assert.match(last(r.stdout), /^potok: drain failed at a \(exit_code\) after \d+s: exit 3 · run /);
+  const [run] = runDirs(s.home);
+  const got = ends(run!);
+  assert.deepEqual(got.slice(0, 1), [["a", "failed", "exit_code", 1]]);
+  assert.deepEqual(got.slice(1, 3).sort(), [["b", "failed", "exit_code", 1], ["c", "ok", null, 1]]);
+  assert.deepEqual(got.slice(3), [["d", "skipped", null, 0], ["e", "skipped", null, 0]]);
+  assert.equal(events(run!).at(-1)!.step, "a");
+  assert.deepEqual(readdirSync(join(run!, "steps")), ["01-a", "02-b", "03-c"]);
+  assert.deepEqual(readdirSync(join(run!, "steps/02-b")).filter((f) => f.startsWith("attempt")), ["attempt-1"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(run!, "steps/03-c/output.json"), "utf8")), { c: 1 });
+  assert.equal(readFileSync(join(run!, "steps/02-b/output.json"), "utf8").trim(), "null");
+  const show = JSON.parse(potok(["show", run!.split("/").at(-1)!, "--json"], { home: s.home }).stdout) as { failed_step: string };
+  assert.equal(show.failed_step, "a"); // b failed later
+});
+
+test("an internal error in one step fails the run; a running sibling finishes", T, () => {
+  // Step c's folder cannot be created once a has run; b is running by then. b comes first, so
+  // its folder exists before a starts.
+  const s = setup(`
+name: oops
+steps:
+  - id: b
+    depends_on: []
+    run: |
+      ${waitIn(ended("c", "failed"), "exit 0")}
+  - id: a
+    depends_on: []
+    run: chmod 500 "$POTOK_RUN_DIR/steps"
+  - id: c
+    depends_on: [a]
+    run: "true"
+  - id: d
+    depends_on: [b]
+    run: "true"
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(last(r.stdout), /^potok: oops failed at c \(internal\) after \d+s: Error: EACCES/);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(ends(run!).slice(1), [["c", "failed", "internal", 1], ["b", "ok", null, 1], ["d", "skipped", null, 0]]);
+  assert.deepEqual([events(run!).at(-1)!.type, events(run!).at(-1)!.step], ["run_end", "c"]);
+  assert.ok(!existsSync(join(run!, "../lock")));
+});
+
+test("a timeout in one branch kills only its tree", T, async () => {
+  const s = setup(`
+name: tb
+steps:
+  - id: a
+    depends_on: []
+    timeout: 500ms
+    run: ${JSON.stringify(HANG)}
+  - id: b
+    depends_on: []
+    run: |
+      ${waitIn(ended("a", "failed"), "exit 0")}
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 1);
+  assert.match(last(r.stdout), /failed at a \(timeout\) after \d+s: no end within 500ms/);
+  assert.deepEqual(ends(runDirs(s.home)[0]!), [["a", "failed", "timeout", 1], ["b", "ok", null, 1]]);
+  const pid = await grandchild(s);
+  await waitFor("the grandchild to die", () => !alive(pid));
+});
+
+test("steps after a continue_on_error failure or an if-skipped step still run", T, () => {
+  const s = setup(`
+name: coe
+steps:
+  - id: a
+    depends_on: []
+    continue_on_error: true
+    run: exit 1
+  - id: b
+    depends_on: [a]
+    if: steps.a.status == ok
+    run: "true"
+  - id: c
+    depends_on: [a]
+    run: "true"
+  - id: d
+    depends_on: [b]
+    run: "true"
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /^potok: coe ok_with_errors in \d+s · 3 ran, 1 skipped, failed: a · run /);
+  assert.deepEqual(ends(runDirs(s.home)[0]!).map((e) => [e[0], e[1]]), [["a", "failed"], ["b", "skipped"], ["c", "ok"], ["d", "ok"]]);
+});
+
+test("SIGTERM with two steps running: both killed in file order, both trees die", T, async () => {
+  const hang = (id: string) => JSON.stringify(HANG.replaceAll("$PIDFILE", `$PIDFILE.${id}`));
+  const s = setup(`name: two\nsteps:\n  - id: a\n    depends_on: []\n    run: ${hang("a")}\n  - id: b\n    depends_on: []\n    run: ${hang("b")}\n  - id: c\n    run: "true"\n`);
+  const r = start(s);
+  const pids = [await grandchild({ ...s, pidFile: `${s.pidFile}.a` }), await grandchild({ ...s, pidFile: `${s.pidFile}.b` })];
+  await waitFor("both step_start events", () => events(runDirs(s.home)[0]!).filter((e) => e.type === "step_start").length === 2);
+  r.child.kill("SIGTERM");
+  assert.equal(await r.done, 1);
+  assert.match(last(r.out()), /^potok: two failed at a \(killed\) after \d+s: stopped by SIGTERM · run /);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(events(run!).slice(-4).map((e) => [e.type, e.step, e.status, e.error]), [
+    ["step_end", "a", "failed", "killed"], ["step_end", "b", "failed", "killed"], ["step_end", "c", "skipped", null], ["run_end", "a", "failed", "killed"],
+  ]);
+  for (const st of ["01-a", "02-b"]) assert.equal(readFileSync(join(run!, "steps", st, "output.json"), "utf8").trim(), "null");
+  await waitFor("both grandchildren to die", () => pids.every((p) => !alive(p)));
+});
+
+test("SIGTERM while draining: the first failure stays the run's", T, async () => {
+  const s = setup(`name: dt\nsteps:\n  - id: a\n    depends_on: []\n    run: exit 3\n  - id: b\n    depends_on: []\n    run: ${JSON.stringify(HANG)}\n`);
+  const r = start(s);
+  const pid = await grandchild(s);
+  await waitFor("a's end", () => events(runDirs(s.home)[0]!).some((e) => e.type === "step_end" && e.step === "a"));
+  await waitFor("b's start", () => events(runDirs(s.home)[0]!).some((e) => e.type === "step_start" && e.step === "b"));
+  r.child.kill("SIGTERM");
+  assert.equal(await r.done, 1);
+  assert.match(last(r.out()), /^potok: dt failed at a \(exit_code\) after \d+s: exit 3 · run /);
+  assert.deepEqual(events(runDirs(s.home)[0]!).slice(-2).map((e) => [e.type, e.step, e.error]), [["step_end", "b", "killed"], ["run_end", "a", "exit_code"]]);
+  await waitFor("the grandchild to die", () => !alive(pid));
 });

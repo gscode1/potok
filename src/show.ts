@@ -47,7 +47,7 @@ export function readRun(dir: string) {
   return {
     run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), inputs: (start.inputs ?? {}) as Record<string, string>, status, started: start.t ?? null,
     ms: (last ? Date.parse(String(last.t)) : Date.now()) - Date.parse(String(start.t)) || 0, cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
-    summary: end ? String(end.summary) : null, failed_step: failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
+    summary: end ? String(end.summary) : null, failed_step: (end?.step as string | null | undefined) ?? failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
   };
 }
 

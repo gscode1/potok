@@ -185,6 +185,37 @@ steps:
   assert.ok(!existsSync(join(runDir(s.home), "steps/01-a/attempt-2")));
 });
 
+test("a lost run with a step in verify and a sibling running: the next run kills both trees", T, async () => {
+  const hang = (file: string) => `[ -n "$HANG" ] || exit 0; set -m; sleep 31337 & echo $! > "${file}"; wait`;
+  const s = setup(`
+name: lv
+steps:
+  - id: a
+    agent: claude
+    prompt: hi
+    verify: |
+      ${hang("$PIDFILE")}
+  - id: b
+    depends_on: []
+    run: |
+      ${hang("$PIDFILE.b")}
+`, { HANG: "1" });
+  const r = start(s);
+  const pid = async (file: string) => {
+    await waitFor(file, () => existsSync(file) && readFileSync(file, "utf8").endsWith("\n"));
+    leaked.push(Number(readFileSync(file, "utf8")));
+    return Number(readFileSync(file, "utf8"));
+  };
+  const pids = [await pid(s.files.pidFile), await pid(`${s.files.pidFile}.b`)];
+  await waitFor("verify_start and b's step_start", () => events(s).some((e) => e.type === "verify_start") && events(s).some((e) => e.type === "step_start" && e.step === "b"));
+  r.child.kill("SIGKILL");
+  await r.done;
+  assert.ok(pids.every(alive), "the steps outlive their runner");
+  const next = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: { ...s.env, HANG: "" } });
+  assert.equal(next.status, 0, next.stdout);
+  await waitFor("the lost run's trees to die", () => pids.every((p) => !alive(p)));
+});
+
 test("--dry-run prints steps and prompts and touches no state", T, () => {
   const s = setup(`
 name: dry
