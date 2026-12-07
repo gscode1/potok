@@ -15,6 +15,7 @@ Use potok when a job has several steps, needs an agent's success checked honestl
 potok list                              # workflows in .potok/, description, last run
 potok validate <file>                   # errors, warnings, worst-case duration; exit 2 if invalid
 potok run <file> [--input k=v]... [--dry-run] [--detach]
+potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
 potok log [name]                        # run history, newest first
 potok show <run-id> [--step <id>] [--json]
 ```
@@ -128,7 +129,7 @@ A step without `depends_on` waits for every step above it. `depends_on` lists on
 
 ### Worktrees
 
-`isolate: worktree` runs a step in its own git worktree, `{{steps.<id>.dir}}/wt` (`$POTOK_STEP_<ID>_DIR/wt`), checked out at the commit potok started on. From `examples/two_fixes.yaml`, claude and pi each try a fix, a read-only agent picks one, and a shell step merges it:
+`isolate: worktree` runs a step in its own git worktree, `{{steps.<id>.dir}}/wt` (`$POTOK_STEP_<ID>_DIR/wt`), checked out at the commit potok started (or resumed) on. From `examples/two_fixes.yaml`, claude and pi each try a fix, a read-only agent picks one, and a shell step merges it:
 
 ```yaml
   - id: fix_a
@@ -183,7 +184,16 @@ A headless agent needs permission to run `potok` and to wait between checks, for
 3. `potok show <run-id> --step <id>`: the full transcript or shell output, attempt by attempt, with verify output.
 4. Everything is plain files under the `files:` folder `show` prints: `events.jsonl`, `steps/<nn>-<id>/{cmd|prompt.md, output.json, attempt-<n>/{out.jsonl|out.log, result.json, verify.log}}`.
 
-Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error` (the agent reported an error, whatever its exit code), `killed`, `spawn_error` (a program not on `PATH`), `internal`. `lost` means the runner died without writing its end; the next run of that workflow kills what it left running. There is no resume: fix the cause and run again.
+Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_timeout`, `agent_error` (the agent reported an error, whatever its exit code), `killed`, `spawn_error` (a program not on `PATH`), `internal`. `lost` means the runner died without writing its end; the next run of that workflow kills what it left running. Fix the cause, then resume the run or run it again.
+
+## Resuming a run
+
+`potok resume <run-id>` continues a `failed`, `ok_with_errors` or `lost` run under the same id: ok steps the failure did not feed are kept (an expensive agent step is not paid for twice); failed, lost and skipped-after-failure steps rerun, with every step that depends on them. Use it when the cause outlasted the run and needed you: an expired token, a later step's bug fixed by a commit, a long rate limit, a run killed by its timeout. For a blip that passes in minutes, give the step `attempts` instead (only if it does not post or publish).
+
+- Resume from the same repo, with the same workflow file: an edited file is refused (exit 2) and needs `potok run`. New commits on top are fine; the run's commits must be in `HEAD`, so from a pi-tick job check out its `tick/<job>/<run>` branch.
+- Inputs are the run's; `--input` is refused. A run that ended `ok` is refused.
+- It prints a line for each editing step that may have left half-done changes; check `git status` before trusting the rerun.
+- Agents: `potok resume <run-id> --detach`, then `potok show <run-id> --json` as for `run`; it prints `potok: <name> resumed run <run-id>`, and exit codes are those of `run`.
 
 ## Scheduling with pi-tick
 
