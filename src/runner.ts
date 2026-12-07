@@ -1,15 +1,15 @@
 // `potok run`: the steps of one workflow in file order (design.md, Layer 2 and Reliability).
 import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
 import { appendEvent, findRepo, isSurely, processStart, readEvents, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
-import { holds, human, Invalid, loadWorkflow, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
+import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
-export const runUsage = "usage: potok run <file> [--input name=value]...";
+export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run]";
 
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -59,11 +59,21 @@ function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile:
   });
 }
 
-function lastLine(file: string): string {
+function tail(file: string, bytes: number): string {
   try {
-    return readFileSync(file, "utf8").trim().split("\n").at(-1)!.slice(-300);
+    return readFileSync(file, "utf8").slice(-bytes).trim();
   } catch {
     return "";
+  }
+}
+
+const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
   }
 }
 
@@ -75,15 +85,27 @@ async function killLost(runDir: string): Promise<void> {
   if (last && isSurely(last.pid, last.pid_start)) await killTree(last.pid);
 }
 
+// The steps and their prompts, with values of earlier steps left as <steps.x.output>. Touches no state.
+function dryRun(wf: Workflow, inputs: Record<string, string>): number {
+  for (const s of wf.steps) {
+    const what = s.agent ? `agent ${s.agent}${s.model ? ` ${s.model}` : ""}, ${s.permission}` : "shell";
+    const extra = [s.if && `if ${s.if.ref} ${s.if.op} ${s.if.value}`, s.verify && `verify: ${s.verify}`, s.attempts > 1 && `attempts ${s.attempts}`, `timeout ${s.timeout}`];
+    console.log(`--- ${s.n}. ${s.id} (${what}) · ${extra.filter(Boolean).join(" · ")}`);
+    console.log((s.agent ? render(s.prompt!, { inputs, steps: {} }, (ref) => `<${ref}>`) : s.run!).trimEnd());
+  }
+  return 0;
+}
+
 export async function runCommand(args: string[]): Promise<number> {
   let wf: Workflow;
   let inputs: Record<string, string>;
   let repo: Repo;
   try {
-    const { values: v, positionals } = parseArgs({ args, allowPositionals: true, options: { input: { type: "string", multiple: true } } });
+    const { values: v, positionals } = parseArgs({ args, allowPositionals: true, options: { input: { type: "string", multiple: true }, "dry-run": { type: "boolean" } } });
     if (positionals.length !== 1) throw new Invalid([runUsage]);
     wf = loadWorkflow(positionals[0]!);
     inputs = resolveInputs(wf, v.input ?? []);
+    if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
   } catch (err) {
     for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(`potok: ${l}`);
@@ -198,6 +220,42 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     return { status: "ok", error: null, message: "", output };
   };
 
+  // One `potok agent` call, in its own process group like a shell step, then verify.
+  const agentAttempt = async (step: Step, attempt: number, dir: string, adir: string, prompt: string): Promise<Outcome> => {
+    const cwd = resolve(repo.root, step.cwd ?? ".");
+    writeFileSync(join(adir, "prompt.md"), prompt, { mode: 0o600 });
+    const argv = [
+      process.execPath, ...process.execArgv, process.argv[1]!, "agent", "--agent", step.agent!, "--prompt-file", join(adir, "prompt.md"),
+      "--dir", adir, "--cwd", cwd, "--permission", step.permission, "--timeout", step.timeout,
+      ...(step.model ? ["--model", step.model] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
+      ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
+    ];
+    const started = (event: string) => (pid: number) => {
+      current = { step, attempt, pid };
+      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid) });
+    };
+    // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
+    const end = await spawnStep(argv, cwd, stepEnv(dir, {}), "/dev/null", step.timeoutMs + 60_000, started("step_start"));
+    const r = readJson(join(adir, "result.json")) as Record<string, unknown> | undefined;
+    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json`, output: null, tokens: r?.tokens, cost: Number(r?.cost) || null };
+    if (end.spawnError) return { ...o, error: "spawn_error", message: end.spawnError };
+    if (end.timedOut) return { ...o, error: "timeout", message: `potok agent did not end within ${step.timeout} and a minute` };
+    if (!r) return o;
+    if (r.reask) emit({ type: "reask", step: step.id, attempt, ok: (r.reask as { ok: boolean }).ok });
+    if (r.status !== "ok") return { ...o, error: String(r.error), message: String(r.message) };
+    const done: Outcome = { ...o, status: "ok", error: null, message: "", output: readJson(join(adir, "output.json")) ?? null };
+    if (!step.verify || ended) return done;
+    const log = join(adir, "verify.log");
+    const t = Date.now();
+    const v = await spawnStep(["/bin/sh", "-c", step.verify], cwd, stepEnv(dir, {}), log, step.timeoutMs, started("verify_start"));
+    if (ended) return done;
+    emit({ type: "verify", step: step.id, attempt, exit: v.code, ms: Date.now() - t });
+    if (v.spawnError) return { ...o, error: "verify_failed", message: v.spawnError };
+    if (v.timedOut) return { ...o, error: "verify_failed", message: `verify did not end within ${step.timeout}` };
+    if (v.code !== 0) return { ...o, error: "verify_failed", message: `verify ${v.signal ? `signal ${v.signal}` : `exit ${v.code}`}${lastLine(log) ? `: ${lastLine(log)}` : ""}` };
+    return done;
+  };
+
   try {
     for (const step of wf.steps) {
       if (ended) break;
@@ -211,6 +269,10 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         progress(step, 0, { status: "skipped" });
         continue;
       }
+      // What ran, after templating.
+      const prompt = step.prompt === undefined ? "" : render(step.prompt, values);
+      writeFileSync(join(dir, step.agent ? "prompt.md" : "cmd"), step.agent ? prompt : step.run!, { mode: 0o600 });
+      if (step.agent && step.schema) writeJson(join(dir, "schema.json"), step.schema);
       let o: Outcome | undefined;
       let attempt = 0;
       while (attempt < step.attempts) {
@@ -218,16 +280,19 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         const adir = join(dir, `attempt-${attempt}`);
         mkdirSync(adir, { mode: 0o700 });
         const t = Date.now();
-        o = await shellAttempt(step, attempt, dir, adir);
+        // A fresh session each time; from attempt 2 the prompt says what went wrong (design.md, Step fields).
+        const verifyTail = o && tail(join(dir, `attempt-${attempt - 1}`, "verify.log"), 4096);
+        const retry = o ? `\n\n## Previous attempt failed\n\n${o.error}: ${o.message}\n${verifyTail ? `\nThe last 4 KB of the verify output:\n\n\`\`\`\n${verifyTail}\n\`\`\`\n` : ""}` : "";
+        o = step.agent ? await agentAttempt(step, attempt, dir, adir, prompt + retry) : await shellAttempt(step, attempt, dir, adir);
         current = undefined;
         if (ended) break;
         const ms = Date.now() - t;
         counts.cost += o.cost ?? 0;
-        writeJson(join(adir, "result.json"), { status: o.status, error: o.error, message: o.message, ms });
+        if (!step.agent) writeJson(join(adir, "result.json"), { status: o.status, error: o.error, message: o.message, ms });
         emit({ type: "step_end", step: step.id, attempt, status: o.status, error: o.error, message: o.message, ms, tokens: o.tokens ?? null, cost: o.cost ?? null });
         progress(step, attempt, o, ms);
         // A kill or a missing program will not go better a second time.
-        if (o.status === "ok" || o.error === "spawn_error" || o.error === "internal") break;
+        if (o.status === "ok" || o.error === "spawn_error" || o.error === "internal" || o.error === "killed") break;
       }
       if (ended || !o) break;
       writeJson(join(dir, "output.json"), o.status === "ok" ? o.output : null);

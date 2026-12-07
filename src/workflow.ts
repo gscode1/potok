@@ -230,8 +230,8 @@ export function lookup(ref: string, v: Values): string | undefined {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-export function render(prompt: string, v: Values): string {
-  return prompt.replace(TEMPLATE, (_, ref: string) => lookup(ref, v) ?? "");
+export function render(prompt: string, v: Values, missing = (_ref: string) => ""): string {
+  return prompt.replace(TEMPLATE, (_, ref: string) => lookup(ref, v) ?? missing(ref));
 }
 
 // A comparison with no value on its left is false, for != as for ==.
