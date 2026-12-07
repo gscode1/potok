@@ -64,11 +64,10 @@ function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile:
 function tail(file: string, bytes: number): string {
   if (!existsSync(file)) return "";
   const fd = openSync(file, "r");
-  const size = fstatSync(fd).size;
-  const buf = Buffer.alloc(Math.min(bytes, size));
-  readSync(fd, buf, 0, buf.length, size - buf.length);
+  const buf = Buffer.alloc(bytes);
+  const n = readSync(fd, buf, { position: Math.max(0, fstatSync(fd).size - bytes) });
   closeSync(fd);
-  return buf.toString("utf8").trim();
+  return buf.toString("utf8", 0, n).trim();
 }
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
 
@@ -161,8 +160,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const values: Values = { inputs, steps: {} };
   const counts = { ran: 0, skipped: 0, cost: 0 };
   const failures: string[] = []; // failed with continue_on_error
-  // The step in progress, from its folder to its output: a signal or an internal error ends it.
-  let current: { step: Step; attempt: number; dir: string; pid?: number } | undefined;
+  let current: { step: Step; attempt: number; dir: string; pid?: number } | undefined; // from its folder to its output
   let ended = false;
   let killing: Promise<void> | undefined;
 
@@ -183,9 +181,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     return error ? 1 : 0;
   };
 
-  const skipRest = (from: number, why: string) => {
-    for (const s of wf.steps.slice(from)) emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why });
-  };
+  const skipRest = (from: number, why: string) => wf.steps.slice(from).forEach((s) => emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why }));
 
   // The end events and summary come first: pi-tick sends SIGKILL after its grace.
   let exitCode = 1;

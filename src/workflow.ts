@@ -86,8 +86,7 @@ export function loadWorkflow(file: string): Workflow {
   const name = typeof doc.name === "string" && NAME.test(doc.name) ? doc.name : "";
   if (!name) errors.push("name is required and must match [a-z0-9_]+");
   if (doc.description !== undefined && typeof doc.description !== "string") errors.push("description must be text");
-  // No prototype: an input named __proto__ or constructor must be an input like any other.
-  const inputs: Workflow["inputs"] = Object.create(null);
+  const inputs: Workflow["inputs"] = Object.create(null); // no prototype: inputs may be named __proto__
   if (doc.inputs !== undefined && !isObject(doc.inputs)) errors.push("inputs must be a mapping");
   for (const [k, v] of Object.entries(isObject(doc.inputs) ? doc.inputs : {})) {
     const at = `input ${k}`;
@@ -265,8 +264,7 @@ export function warnings(wf: Workflow): string[] {
     .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
 }
 
-// Transcripts, messages, outputs and workflow files come from agents and untrusted repos:
-// control characters other than newline and tab would reach the terminal as escape sequences.
+// Text from agents and untrusted repos: control characters other than newline and tab would reach the terminal as escapes.
 export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
 export function human(ms: number): string {
