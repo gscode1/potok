@@ -223,7 +223,7 @@ test("a kill after the success event keeps the success", T, async () => {
 
 test("bad usage exits 2", T, async () => {
   const s = setup();
-  for (const args of [["--agent", "nope"], ["--timeout", "soon"], ["--permission", "all"], ["--cwd", join(s.tmp, "missing")], ["--bogus"]]) {
+  for (const args of [["--agent", "nope"], ["--timeout", "soon"], ["--timeout", "0"], ["--idle-timeout", "5"], ["--permission", "all"], ["--cwd", join(s.tmp, "missing")], ["--bogus"]]) {
     const r = await s.run(...args);
     assert.equal(r.code, 2, args.join(" "));
     assert.match(r.stderr, /usage: potok agent/);
@@ -427,4 +427,30 @@ test("--schema: a bad schema file is bad usage; format is not checked", T, async
   assert.equal(s.calls(), 0);
   writeFileSync(s.schemaFile, JSON.stringify({ type: "object", properties: { mail: { type: "string", format: "email" } } }));
   assert.equal((await s.run("--schema", s.schemaFile)).code, 0);
+});
+
+test("--idle-timeout: a silent agent is killed with its tree", T, async () => {
+  const s = setup({ FAKE_HANG: "1" });
+  const r = s.start("--idle-timeout", "1s");
+  const p = await s.pids();
+  assert.equal((await r.done).code, 1);
+  assert.equal(s.result().error, "idle_timeout");
+  assert.match(s.result().message, /no output for 1s/);
+  await until(() => dead(p.agent) && dead(p.grandchild));
+});
+
+test("--idle-timeout: an agent that keeps printing runs past the limit", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream, FAKE_DRIP: "15" }); // 3 s of output, a line every 200 ms
+  const t0 = Date.now();
+  const r = await s.run("--idle-timeout", "2s");
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(Date.now() - t0 >= 2800);
+});
+
+test("--idle-timeout: the re-ask gets its own idle clock", T, async () => {
+  // Each call drips for 3 s, so the 2 s limit holds only if counted per call from its own output.
+  const s = setup({ FAKE_STREAMS: [okStream, reaskOkStream].join(","), FAKE_DRIP: "15" });
+  const r = await s.run("--schema", s.schemaFile, "--idle-timeout", "2s");
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.result().reask, { ok: true });
 });
