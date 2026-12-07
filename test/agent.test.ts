@@ -227,9 +227,10 @@ test("claude --permission read: only read tools, no shell", T, async () => {
   const argv = s.argv();
   assert.equal(argv[argv.indexOf("--tools") + 1], "Read,Grep,Glob");
   assert.equal(argv[argv.indexOf("--allowedTools") + 1], "Read,Grep,Glob");
+  assert.equal(argv[argv.indexOf("--settings") + 1], '{"disableAllHooks":true}');
   const edit = setup({ FAKE_STREAM: okStream });
   assert.equal((await edit.run()).code, 0);
-  assert.ok(!edit.argv().includes("--tools"));
+  assert.ok(!edit.argv().includes("--tools") && !edit.argv().includes("--settings"));
   assert.match(edit.argv()[edit.argv().indexOf("--allowedTools") + 1]!, /Bash/);
 });
 
@@ -255,6 +256,7 @@ test("pi --permission read: read tools only", T, async () => {
   assert.equal((await s.run("--permission", "read")).code, 0);
   const argv = s.argv();
   assert.equal(argv[argv.indexOf("--tools") + 1], "read,grep,find,ls");
+  assert.ok(argv.includes("--no-approve"));
 });
 
 test("pi: a model error fails although pi exits 0", T, async () => {

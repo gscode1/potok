@@ -64,7 +64,8 @@ export const agents = {
       "--strict-mcp-config", "--setting-sources", "project,local",
       "--permission-mode", "dontAsk",
       ...(o.tools === "read"
-        ? ["--tools", CLAUDE_READ, "--allowedTools", CLAUDE_READ]
+        // Project and local settings still load, and their hooks run shell commands.
+        ? ["--tools", CLAUDE_READ, "--allowedTools", CLAUDE_READ, "--settings", '{"disableAllHooks":true}']
         : ["--allowedTools", "Bash,Read,Grep,Glob,Edit(./**),Write(./**)"]),
       "--disallowedTools", CLAUDE_TOOLS_DENIED,
       ...(o.model ? ["--model", o.model] : []),
@@ -101,7 +102,8 @@ export const agents = {
     // pi creates the session with this id if it is missing, per cwd. It reads a piped stdin as the prompt.
     argv: (o) => [
       process.env.POTOK_PI_BIN || "pi", "-p", "--mode", "json", "--no-extensions", // built-in MCP is an extension too
-      ...(o.tools === "read" ? ["--tools", "read,grep,find,ls"] : []),
+      // --no-approve: project-local settings, skills and prompts are ignored, as an untrusted repo's would be.
+      ...(o.tools === "read" ? ["--tools", "read,grep,find,ls", "--no-approve"] : []),
       ...(o.model ? ["--model", o.model] : []),
       "--session-id", o.sessionId,
     ],

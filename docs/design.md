@@ -78,7 +78,7 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 New work: pi-projects runs every agent with one fixed full-access set of flags.
 
 - `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist, and pi's default tools.
-- `read`: only read tools and no shell: claude `--tools Read,Grep,Glob`, pi `--tools read,grep,find,ls`.
+- `read`: only read tools and no shell: claude `--tools Read,Grep,Glob` with hooks off (`--settings '{"disableAllHooks":true}'`), pi `--tools read,grep,find,ls --no-approve` (project-local files ignored). Read mode limits the agent's tools; it is not a sandbox against untrusted repo config.
 
 Agents are not sandboxed; scheduled jobs run in a pi-tick worktree.
 
