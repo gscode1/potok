@@ -94,8 +94,7 @@ async function startDetached(args: string[], name: string, runDir: string, id: s
     console.log(`potok: ${name} started run ${id}`);
     return 0;
   }
-  const holder = readJson(lockFile) as { run_id?: string } | undefined;
-  if (code === 75) console.log(`potok: ${name} busy: run ${holder?.run_id ?? "?"} still running`);
+  if (code === 75) console.log(`potok: ${name} busy: run ${(readJson(lockFile) as { run_id?: string } | undefined)?.run_id ?? "?"} still running`);
   else console.error(`potok: ${name}: the background runner exited ${code} before starting`);
   return code ?? 1;
 }
@@ -183,16 +182,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const onSignal = (sig: NodeJS.Signals) => {
     if (ended) return;
     const message = `stopped by ${sig}`;
-    if (current) {
-      const { step, attempt, pid } = current;
-      emit({ type: "step_end", step: step.id, attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
-      skipRest(step.n, `after ${step.id} was killed`);
-      exitCode = finish("killed", message, { step, attempt });
-      if (pid) killing = killTree(pid);
-    } else {
-      skipRest(Object.keys(values.steps).length, "the run was killed");
-      exitCode = finish("killed", message);
-    }
+    const c = current;
+    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
+    skipRest(c ? c.step.n : Object.keys(values.steps).length, c ? `after ${c.step.id} was killed` : "the run was killed");
+    exitCode = finish("killed", message, c);
+    if (c?.pid) killing = killTree(c.pid);
   };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -317,7 +311,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     if (!ended) exitCode = finish(null);
   } catch (err) {
     const message = (err as Error).stack ?? String(err);
-    if (!ended) exitCode = current ? finish("internal", message, current) : finish("internal", message);
+    if (!ended) exitCode = finish("internal", message, current);
     if (current?.pid) killing = killTree(current.pid);
   } finally {
     // Until the kill is done, so a second signal does not end potok halfway through it.
