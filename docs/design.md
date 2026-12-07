@@ -332,11 +332,11 @@ Size: about 1,600 lines, tests not counted (raised from 1,500 by the operator on
 
 ### Next steps
 
-- [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
+- [x] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
 - [x] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
 - [x] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
 - [x] SKILL.md, with the example workflows in `examples/` as test cases
-- [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
+- [x] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
 - [ ] v1.1: `depends_on`, parallel steps and `isolate: worktree`
 - [ ] Resume, then codex, agy and opencode adapters
 - [ ] Extract the shared agent module
