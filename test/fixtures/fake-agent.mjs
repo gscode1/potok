@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A stand-in for claude, steered by FAKE_* variables (see test/agent.test.ts).
+// A stand-in for claude and pi, steered by FAKE_* variables (see test/agent.test.ts).
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
