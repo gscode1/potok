@@ -37,16 +37,111 @@ test("the design example is valid, with the design's worst case", T, () => {
   assert.equal(r.stdout.trim(), "potok: fix_tests valid · 3 steps · worst case 2h11m");
 });
 
-test("depends_on is refused until v1.1", T, () => {
+test("depends_on: a list of ids of steps above", T, () => {
   assert.deepEqual(errors(`
 name: p
 steps:
   - id: a
+    depends_on: a
+    run: echo
+  - id: b
+    depends_on: [a, 3]
+    run: echo
+  - id: c
+    depends_on: [nope, c, d]
+    run: echo
+  - id: d
+    depends_on: []
+    run: echo
+`), [
+    "step a: depends_on must be a list of step ids",
+    "step b: depends_on must be a list of step ids",
+    "step c: depends_on: no step nope above this one",
+    "step c: depends_on: no step c above this one",
+    "step c: depends_on: no step d above this one",
+  ]);
+});
+
+test("references and dependencies: only steps waited for, directly or through another", T, () => {
+  assert.deepEqual(errors(`
+name: r
+steps:
+  - id: a
+    run: echo
+  - id: b
+    depends_on: []
+    run: echo
+  - id: c
+    depends_on: [a]
+    if: steps.b.status == ok
+    agent: claude
+    prompt: "{{steps.a.dir}} {{steps.b.dir}}"
+  - id: d
+    depends_on: [c]
+    if: steps.a.status == ok
+    run: echo
+  - id: e
+    if: steps.b.status == ok
+    run: echo
+`), [
+    "step c: prompt steps.b.dir: step b is not a dependency of this one; add it to depends_on",
+    "step c: if steps.b.status: step b is not a dependency of this one; add it to depends_on",
+  ]);
+  const wf = loadWorkflow(write("name: r\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    depends_on: []\n    run: echo\n  - id: c\n    depends_on: [b]\n    run: echo\n  - id: d\n    run: echo\n"));
+  assert.deepEqual(wf.steps.map((s) => [...s.ancestors]), [[], [], ["b"], ["a", "b", "c"]]);
+});
+
+test("worst case: the plain sum when serial, Graham's bound for 4 slots when parallel", T, () => {
+  const steps = (n: number, deps: string) => Array.from({ length: n }, (_, i) => `  - id: s${i}\n    depends_on: ${deps}\n    timeout: 10m\n    run: echo\n`).join("");
+  // One 10m step, then two 20m branches (one with 2 attempts), then a 1m step after both.
+  const wf = loadWorkflow(write(`
+name: w
+steps:
+  - id: a
+    timeout: 10m
     run: echo
   - id: b
     depends_on: [a]
+    timeout: 20m
+    attempts: 2
     run: echo
-`), ["step b: depends_on (parallel steps) comes in v1.1; steps run in file order"]);
+  - id: c
+    depends_on: [a]
+    timeout: 20m
+    run: echo
+  - id: d
+    depends_on: [b, c]
+    timeout: 1m
+    run: echo
+`));
+  // Longest chain 10 + 40 + 1 = 51m, all steps 71m: 51 + 20/4 = 56m.
+  assert.equal(worstCaseMs(wf), 56 * 60_000);
+  // Six 10m steps at once on 4 slots: the bound says 10 + 50/4 = 22m30s; they truly take 20m.
+  assert.equal(worstCaseMs(loadWorkflow(write(`name: six\nsteps:\n${steps(6, "[]")}`))), 22.5 * 60_000);
+  assert.equal(worstCaseMs(loadWorkflow(write(`name: six\nsteps:\n${steps(6, "[]").replaceAll("    depends_on: []\n", "")}`))), 60 * 60_000);
+});
+
+test("warns when two steps that can edit run side by side, not when one waits for the other", T, () => {
+  const validate = (yaml: string) => potok(["validate", write(yaml)], { home: tempDir() }).stdout;
+  assert.equal(validate(`
+name: w
+steps:
+  - id: a
+    run: echo
+  - id: b
+    depends_on: []
+    agent: claude
+    prompt: x
+  - id: c
+    depends_on: []
+    agent: claude
+    permission: read
+    prompt: x
+  - id: d
+    depends_on: [a, b]
+    run: echo
+`), "potok: warning: steps a and b run side by side in one checkout and both can edit it\npotok: w valid · 4 steps · worst case 1h15m\n");
+  assert.equal(validate("name: s\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    run: echo\n  - id: c\n    run: echo\n"), "potok: s valid · 3 steps · worst case 1h30m\n");
 });
 
 test("lists every problem", T, () => {
