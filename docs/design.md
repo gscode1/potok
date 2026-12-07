@@ -288,12 +288,12 @@ The SKILL also carries the example workflows and the YAML trap (`run: |`).
 ```
 pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_tests.yaml" \
   --cwd ~/code/myapp --isolate worktree --base main --kind daily --time 03:00 \
-  --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
+  --setup 'npm ci' --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
 ```
 
 - pi-tick does the schedule, `--when` guard, worktree and `--on-complete`, and keeps `potok`'s last line as the run summary and its exit code as success.
 - pi-tick never retries a command job once it has started, so `potok` owns attempts.
-- The workflow file must be committed on `--base`, because the worktree is a fresh checkout.
+- The workflow file must be committed on the local `--base` branch, because the worktree is a fresh checkout of it; pi-tick does not fetch. `--setup` installs dependencies in that checkout.
 - `--timeout-ms` must be above the worst case from `potok validate` (131m for the example, so 150m here), and `--kill-grace-ms` 15000 leaves `potok` time to write its end event when pi-tick's timeout fires. `pi-tick kill` ignores that setting and uses its own `--grace-ms` (default 5000), so pass `--grace-ms 15000` there too.
 - pi-tick runs the prompt with `/bin/sh -c` and signals only that process group, so the prompt is one command started with `exec`: `potok` then is the signalled process instead of a child of the shell.
 
