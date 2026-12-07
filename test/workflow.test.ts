@@ -136,6 +136,21 @@ steps:
   assert.equal(holds(wf.steps[1]!.if!, v), true);
 });
 
+test("an output field or input named status is compared like any value", T, () => {
+  assert.deepEqual(errors(`
+name: s
+inputs:
+  status: { default: open }
+steps:
+  - id: a
+    if: inputs.status == open
+    run: echo
+  - id: b
+    if: steps.a.output.status == closed
+    run: echo
+`), []);
+});
+
 test("prompt_file is read relative to the workflow file", T, () => {
   const file = write("name: p\nsteps:\n  - id: a\n    agent: pi\n    prompt_file: prompts/a.md\n", { "prompts/a.md": "hello {{steps.x.dir}}" });
   try {

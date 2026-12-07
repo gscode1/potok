@@ -204,7 +204,7 @@ function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors
   for (const [, ref] of (step.prompt ?? "").matchAll(TEMPLATE)) check(ref!, "prompt", ["output", "output.<field>", "dir"]);
   if (step.if) {
     check(step.if.ref, "if", ["status", "output.<field>"]);
-    if (step.if.ref.endsWith(".status") && !["ok", "failed", "skipped"].includes(step.if.value)) {
+    if (/^steps\.[^.]+\.status$/.test(step.if.ref) && !["ok", "failed", "skipped"].includes(step.if.value)) {
       errors.push(`step ${step.id}: if compares a status with "${step.if.value}"; a status is ok, failed or skipped`);
     }
   }
