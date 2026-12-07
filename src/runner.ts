@@ -403,7 +403,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
     const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), "/dev/null", step.timeoutMs + 60_000, started("step_start"));
     const r = readJson(join(adir, "result.json")) as Record<string, unknown> | undefined;
-    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json`, output: null, tokens: r?.tokens, cost: Number(r?.cost) || null };
+    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json`, output: null, tokens: r?.tokens, cost: typeof r?.cost === "number" ? r.cost : null };
     if (end.spawnError) return { ...o, error: "spawn_error", message: end.spawnError };
     if (end.timedOut) return { ...o, error: "timeout", message: `potok agent did not end within ${step.timeout} and a minute` };
     if (!r) return o;

@@ -304,6 +304,15 @@ test("pi: last assistant message on stdout, prompt on stdin", T, async () => {
   assert.equal(s.stdin(), " /say done");
 });
 
+test("pi: a reported cost of 0 stays 0", T, async () => {
+  const [session, end, agentEnd] = readFileSync(piOk, "utf8").trim().split("\n");
+  const m = JSON.parse(end!);
+  m.message.usage.cost.total = 0;
+  const s = setup({ FAKE_STREAM: streamFile([session!, JSON.stringify(m), agentEnd!]) }, "pi");
+  assert.equal((await s.run()).code, 0);
+  assert.equal(s.result().cost, 0);
+});
+
 test("pi --permission read: read tools only", T, async () => {
   const s = setup({ FAKE_STREAM: piOk }, "pi");
   assert.equal((await s.run("--permission", "read")).code, 0);

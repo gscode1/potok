@@ -276,7 +276,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
       exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied, // the re-ask has no tools to refuse
-      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost || null, // agents that report no cost give null, not a made-up 0
+      tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null, // null: the agent reports no cost (codex, agy)
     }));
     if (error) {
       // Last, because pi-tick keeps the last output line as the run's error.

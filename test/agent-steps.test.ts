@@ -88,6 +88,14 @@ steps:
   assert.ok(Number(end.cost) > 0);
 });
 
+test("a reported cost of 0 reaches step_end as 0, not null", T, () => {
+  const stream = join(tempDir("potok-stream-"), "pi.jsonl");
+  writeFileSync(stream, readFileSync(fixture("pi-ok.jsonl"), "utf8").replace('"total":0.00099', '"total":0'));
+  const s = setup("name: free\nsteps:\n  - id: b\n    agent: pi\n    prompt: hi\n", { POTOK_PI_BIN: fixture("fake-agent.mjs"), FAKE_STREAM: stream });
+  assert.equal(run(s).status, 0);
+  assert.equal(events(s).find((e) => e.type === "step_end")!.cost, 0);
+});
+
 test("output_schema: the agent's checked JSON is the output", T, () => {
   const s = setup(`
 name: sch
