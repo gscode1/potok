@@ -16,17 +16,17 @@ export interface Parsed {
 
 export interface ArgvOptions {
   sessionId: string;
-  prompt: string;
   model?: string;
 }
 
 interface Adapter {
   argv(o: ArgvOptions): string[];
+  stdin(prompt: string): string; // the prompt goes on stdin, so `ps` does not show it to other users
   parse(out: string): Parsed;
 }
 
-// from pi-projects src/agents.ts: a leading `-`, `@` or `/` makes the CLI read
-// the prompt as an option, a file or a command; a space doesn't.
+// from pi-projects src/agents.ts: a leading `@` or `/` makes the CLI read the
+// prompt as a file or a command, also on stdin; a space doesn't.
 function protect(prompt: string): string {
   return /^[-@/]/.test(prompt) ? ` ${prompt}` : prompt;
 }
@@ -62,8 +62,8 @@ export const agents = {
       "--disallowedTools", CLAUDE_TOOLS_DENIED,
       ...(o.model ? ["--model", o.model] : []),
       "--session-id", o.sessionId,
-      "--", protect(o.prompt),
     ],
+    stdin: protect,
     // A background task adds a later `result` line; the last one can be a short
     // follow-up, so all result texts are kept. `is_error` decides, not `subtype`:
     // an unknown model ends with subtype "success" and is_error true.

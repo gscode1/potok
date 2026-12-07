@@ -27,7 +27,7 @@ function setup(env: Record<string, string> = {}) {
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), ...env };
   const start = (...extra: string[]) => {
     const child = spawn(process.execPath, [cli, "agent", "--agent", "claude", "--prompt-file", promptFile, "--dir", dir, ...extra], { env: fullEnv });
     let stdout = "";
@@ -42,7 +42,8 @@ function setup(env: Record<string, string> = {}) {
     await until(() => existsSync(fullEnv.FAKE_PIDS));
     return JSON.parse(readFileSync(fullEnv.FAKE_PIDS, "utf8"));
   };
-  return { tmp, dir, start, run: (...extra: string[]) => start(...extra).done, result, pids, argv: (): string[] => JSON.parse(readFileSync(fullEnv.FAKE_ARGV, "utf8")) };
+  const stdin = () => readFileSync(fullEnv.FAKE_STDIN, "utf8");
+  return { tmp, dir, stdin, start, run: (...extra: string[]) => start(...extra).done, result, pids, argv: (): string[] => JSON.parse(readFileSync(fullEnv.FAKE_ARGV, "utf8")) };
 }
 
 async function until(check: () => boolean, ms = 10_000): Promise<void> {
@@ -84,7 +85,8 @@ test("success: final message on stdout and files in --dir", T, async () => {
   assert.deepEqual(argv.slice(0, 4), ["-p", "--output-format", "stream-json", "--verbose"]);
   assert.equal(argv[argv.indexOf("--model") + 1], "haiku");
   assert.equal(argv[argv.indexOf("--session-id") + 1], res.session_id);
-  assert.equal(argv.at(-1), " /say done"); // a leading slash would be a slash command
+  assert.ok(!argv.some((a) => a.includes("say done")), "the prompt is not in argv, where ps shows it");
+  assert.equal(s.stdin(), " /say done"); // a leading slash would be a slash command
   assert.equal(statSync(s.dir).mode & 0o777, 0o700);
 });
 

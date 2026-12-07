@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
 if (env.FAKE_ARGV) writeFileSync(env.FAKE_ARGV, JSON.stringify(process.argv.slice(2)));
+if (env.FAKE_STDIN) writeFileSync(env.FAKE_STDIN, readFileSync(0));
 if (env.FAKE_STREAM) process.stdout.write(readFileSync(env.FAKE_STREAM, "utf8"));
 if (env.FAKE_TEXT) process.stderr.write(`${env.FAKE_TEXT}\n`);
 if (env.FAKE_IGNORE_TERM) process.on("SIGTERM", () => {});

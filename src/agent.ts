@@ -88,14 +88,17 @@ function plainTail(out: string): string {
 
 // Runs the agent in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], cwd: string, out: number, timeoutMs: number): Promise<Ending> {
+function run(argv: string[], input: string, cwd: string, out: number, timeoutMs: number): Promise<Ending> {
   const end: Ending = { code: null, signal: null, timedOut: false, killed: false };
   let child: ChildProcess;
   try {
-    child = spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["ignore", out, out], env: agentEnv() });
+    child = spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["pipe", out, out], env: agentEnv() });
   } catch (err) { // e.g. E2BIG for a huge prompt
     return Promise.resolve({ ...end, spawnError: (err as Error).message });
   }
+  // An agent that exits without reading its prompt makes the write fail with EPIPE; its exit tells the story.
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(input);
   return new Promise((done) => {
     let exited = false;
     let stopping: Promise<void> | undefined;
@@ -169,7 +172,8 @@ export async function agentCommand(args: string[]): Promise<number> {
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
     const outFile = join(o.dir, "out.jsonl");
     const out = openSync(outFile, "w", 0o600);
-    const end = await run(agents[o.agent].argv({ sessionId, prompt: o.prompt, model: o.model }), o.cwd, out, o.timeoutMs);
+    const adapter = agents[o.agent];
+    const end = await run(adapter.argv({ sessionId, model: o.model }), adapter.stdin(o.prompt), o.cwd, out, o.timeoutMs);
     closeSync(out);
     const text = readFileSync(outFile, "utf8");
     let parsed: Parsed;
