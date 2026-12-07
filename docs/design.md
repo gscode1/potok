@@ -4,11 +4,11 @@ Dec 7, 2026
 
 ## Summary
 
-Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 2,000 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
+Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,700 lines (tests not counted; the shared agent package not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
 
 - **Goal:** workflows that a coding agent can write on request, and that run when you or an agent start them, or on a schedule through pi-tick, and that can be diagnosed when they fail.
 - **Two ways to run, equally supported:** any coding agent (via SKILL.md: `potok list`, `potok run --detach`, `potok show`), and pi-tick on a schedule.
-- **Layer 1, `potok agent`:** one agent call with correct success detection, JSON Schema output and one tool-less re-ask, a saved transcript and a full process-tree kill. It later becomes the shared agent module for pi-tick and pi-projects.
+- **Layer 1, `potok agent`:** one agent call with correct success detection, JSON Schema output and one tool-less re-ask, a saved transcript and a full process-tree kill. Its adapters and process helpers now come from the shared package `@gscode1/agent-adapters`, which pi-projects and pi-tick are to use too.
 - **Layer 2, the runner:** steps in file order or side by side (`depends_on`), `if`, `verify` loops, attempts, run state outside the repo, a lock, `log` and `show`.
 - **After v1:** parallel steps (`depends_on`) and `isolate: worktree` in v1.1, and `potok resume`, all done; then more adapters.
 - **Not Dagu:** its agent steps only build a command line and trust the exit code, so it would still need layer 1, plus a much larger tool around it.
@@ -45,12 +45,12 @@ potok agent --agent claude|pi|codex|agy|opencode --prompt-file fix.md [--schema 
 
 - **stdout:** the validated JSON when a schema is given, else the agent's final message (claude: the texts of all its `result` events, as a background task adds a later one). Nothing else is printed there.
 - **Exit code:** 0 success, 1 the call failed (error kind in `result.json`), 2 bad usage.
-- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, cost `null` for an agent that reports none (codex, agy), `reask`: `null` or `{"ok": …}`, `permission_denied`: the tools the agent was refused, which does not fail the call), `output.json`. A re-ask appends to the same `out.jsonl`.
+- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls (codex reports a session total, so its re-ask's is taken), cost `null` for an agent that reports none (codex, agy) and a reported 0 kept, `reask`: `null` or `{"ok": …}`, `permission_denied`: the tools the agent was refused, which does not fail the call), `output.json`. A re-ask appends to the same `out.jsonl`.
 - **`output.json`:** the validated JSON with a schema; without one, the final message as a JSON string.
 
 ### Adapters
 
-One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command and, for opencode, its environment, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set. The prompt goes on stdin (each CLI reads a piped stdin as the prompt; codex with `-`; agy only as one `stream-json` user message, with `-p=` and slash commands off), so `ps` does not show it. claude and pi take the session id potok gives them; codex, agy and opencode pick their own thread, conversation or session id, which `result.json` records and the re-ask resumes. agy's `result.usage` counts the whole conversation, so its tokens are summed from the call's finished `agent_response` steps. opencode has no end event: a turn is complete when its last step event (`step_start`, `tool_use`, `step_finish`, `background_wait`) is a `step_finish` with reason `stop` and opencode then exits 0, because a background shell job can follow that `stop` and keep the turn open; another reason (`length`, or `tool-calls` with the stream cut off) fails and names it. Its tokens and cost come from each `step_finish`.
+The adapters come from `@gscode1/agent-adapters`, pinned exactly, extracted from potok's own at v1. Its `command()` builds the mechanics (event stream, sessions, model, prompt delivery), its `parse()` reads the event stream and its `decide()` picks the outcome from the final event, which potok words as its error kinds. potok's table in `src/agents.ts` holds one entry per agent with the policy (Permissions) as `args` and `env`, the transcript `render` and whether the agent picks its own session id; the schema prompt suffix stays in potok too. Success comes from the final event because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set. The prompt goes on stdin (each CLI reads a piped stdin as the prompt; codex with `-`; agy only as one `stream-json` user message, with `-p=` and slash commands off), so `ps` does not show it. claude and pi take the session id potok gives them; codex, agy and opencode pick their own thread, conversation or session id, which `result.json` records and the re-ask resumes. agy's `result.usage` counts the whole conversation, so its tokens are summed from the call's finished `agent_response` steps. opencode has no end event: a turn is complete when its last step event (`step_start`, `tool_use`, `step_finish`, `background_wait`) is a `step_finish` with reason `stop` and opencode then exits 0, because a background shell job can follow that `stop` and keep the turn open; a stream cut off after a `tool-calls` step fails as "ended without a final event", and another reason (`length`, for example) fails and names it. Its tokens and cost come from each `step_finish`.
 
 | Agent | Event stream | Schema enforced by the agent | Session resume | Version |
 | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 | pi | `-p --mode json` | No | `--session-id` | 1 |
 | codex | `exec --json` | No (`--output-schema` needs OpenAI-strict schemas: every property required, `additionalProperties: false`) | `exec resume <id>` | 1.x |
 | agy | `--input-format stream-json --output-format stream-json -p=` | No (`--json-schema` retries inside agy and can wrap a wrong answer in the schema, which then passes: seen on a re-ask) | `--conversation <id>` | 1.x |
-| opencode | `run --standalone --auto --archived --format json` | No | `--session <id> --fork` | 1.x |
+| opencode | `run --standalone --format json` | No | `--session <id> --fork` | 1.x |
 
 ### Output check and re-ask
 
@@ -71,7 +71,7 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 
 - The agent runs in its own process group. On macOS, `caffeinate -i -w <pid>` keeps the laptop awake while `potok` runs.
 - Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick; `0` is off) fires with `idle_timeout` when `out.jsonl` stops growing, counted per call, so a re-ask starts its own; agents are silent during long tool calls such as a test suite, so set it only when needed.
-- On timeout or a signal, `killTree` from pi-projects `src/proc.ts` sends SIGTERM to every process group under the agent, then SIGKILL after 2 s. Agents run Bash tools in their own groups, so a single group kill would miss them. opencode runs `--standalone`, with a private server under it, so its tools and background shell jobs stay in the tree (verified); its shared background service would be out of reach.
+- On timeout or a signal, `killTree` from `@gscode1/agent-adapters/proc` sends SIGTERM to every process group under the agent, then SIGKILL after 2 s. Agents run Bash tools in their own groups, so a single group kill would miss them. opencode runs `--standalone`, with a private server under it, so its tools and background shell jobs stay in the tree (verified); its shared background service would be out of reach.
 
 ### Permissions
 
@@ -288,7 +288,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 
 `--detach` validates the workflow, starts the runner in its own session with no output, and prints `potok: <name> started run <run-id>` once the run start event is written, or the busy line (exit 75). It passes the id to the runner with an internal `--run-id` flag. `--detach` exists for agents: their shell tools usually time out after a few minutes (Claude Code's Bash after at most 10), so an agent starts longer runs detached and checks `potok show <run-id> --json`.
 
-The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each adapter's table entry, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show`, the summary line and `validate` and `run` errors print control characters other than newline and tab as `\xNN`; `--json` escapes them as `\uNNNN`, U+007F to U+009F included.
+The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each agent's entry of potok's table, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show`, the summary line and `validate` and `run` errors print control characters other than newline and tab as `\xNN`; `--json` escapes them as `\uNNNN`, U+007F to U+009F included.
 
 From the phone: a sample `--on-complete` script ships with `potok` and sends the summary line with `ntfy-send`. For details, run `potok show` in a Rex pane.
 
@@ -321,7 +321,7 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 
 ### Later
 
-- **Shared agent module:** `potok agent`'s adapters and process helpers become one module for pi-tick, pi-projects and `potok`. Building the command line stays in each tool, because sessions, permissions and tool lists differ.
+- **Shared agent module:** done for potok: `@gscode1/agent-adapters` (repo `gscode1/agent-adapters`, its `docs/design.md`) holds the parsers, outcome precedence, process helpers and the mechanics argv and env (stream format, sessions, `--fork`, prompt on stdin); the policy argv and env (permissions, tool lists, config, hooks) stay in potok, as they differ per tool (its design §8 item 3). pi-projects and pi-tick migrate next.
 - **Pi extension `pi-potok`:** a `workflow_run` tool, `/potok` command and live view.
 - **Rex:** remote hosts follow pi-projects Rex mode: the host runs `potok` with its own state, and the local side calls `rex -S <host> run --wait --keep-open -s <session> -- potok <op>`, pushes the workflow with `rex cp` and pulls the run folder back. Plain-file state and a CLI for every operation keep this cheap.
 
@@ -337,15 +337,15 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 | `list`, `validate`, `run [--dry-run] [--detach]`, `resume [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
 | npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
 
-Size: about 2,000 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters, then raised to about 2,000 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters). About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
+Size: about 1,700 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters, then raised to about 2,000 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then lowered to about 1,700 on 2026-12-07 when the adapters moved to `@gscode1/agent-adapters`: 1,982 lines before, 1,691 after; the pinned package does not count). `potok agent` was built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
 
 ### Risks
 
 | Risk | Mitigation |
 | --- | --- |
 | Success detection, re-ask or tree kill fail under launchd in a pi-tick worktree (PATH, login, detached HEAD) | Next step 1 tests exactly this before the runner exists |
-| The runner grows into another taskflow | Cap at about 2,000 lines; every new field needs a real workflow that cannot be written without it |
-| Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared module later fixes it once for all tools |
+| The runner grows into another taskflow | Cap at about 1,700 lines; every new field needs a real workflow that cannot be written without it |
+| Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared package fixes it once for all tools, against its recorded corpus |
 | `potok` or agents not on `PATH` under launchd | `spawn_error` in the summary; `pi-tick doctor` does not check that `potok` is on `PATH`, so step 1 covers it |
 | A detached run dies with its agent's session | It is a separate process group and outlives the agent's shell; `potok show` reports `lost` if it dies |
 
@@ -362,4 +362,4 @@ Size: about 2,000 lines, tests not counted (raised from 1,500 to 1,600 by the op
 - [x] codex adapter
 - [x] agy adapter
 - [x] opencode adapter
-- [ ] Extract the shared agent module
+- [x] Extract the shared agent module (`@gscode1/agent-adapters` 0.1.0)
