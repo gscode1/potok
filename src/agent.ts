@@ -109,7 +109,7 @@ function plainTail(out: string): string {
   return lines.length ? `: ${lines.slice(-5).join(" | ").slice(-600)}` : "";
 }
 
-// The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C)
+// The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C, closed terminal)
 // misses it: potok's handler sets `received` and calls `stop` of the running call.
 interface Signals {
   received: boolean;
@@ -170,6 +170,7 @@ function run(argv: string[], input: string, cwd: string, out: number, deadline: 
   });
 }
 
+const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
 function decide(o: Options, end: Ending, parsed: Parsed, out: string): [ErrorKind | null, string] {
@@ -209,8 +210,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     signals.received = true;
     signals.stop();
   };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
+  for (const sig of STOP_SIGNALS) process.on(sig, onSignal);
   try {
     keepAwake(process.pid);
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
@@ -261,7 +261,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: a.cost + u.cost })) : null;
     writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
-      exit_code: last.end.code, signal: last.end.signal, reask,
+      exit_code: last.end.code, signal: last.end.signal, reask, permission_denied: first.parsed.denied ?? [], // the re-ask has no tools to refuse
       tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null,
     }));
     if (error) {
@@ -270,6 +270,8 @@ export async function agentCommand(args: string[]): Promise<number> {
       return 1;
     }
     const text = o.schema ? JSON.stringify(value) : String(value);
+    // A closed reader (`| head`) is not a failure: result.json already says ok, and a stack trace would end stderr.
+    process.stdout.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
     process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
     return 0;
   } catch (err) {
@@ -282,7 +284,6 @@ export async function agentCommand(args: string[]): Promise<number> {
     console.error(`potok agent: internal: ${message}`);
     return 1;
   } finally {
-    process.off("SIGTERM", onSignal);
-    process.off("SIGINT", onSignal);
+    for (const sig of STOP_SIGNALS) process.off(sig, onSignal);
   }
 }

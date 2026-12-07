@@ -43,9 +43,9 @@ potok agent --agent claude|pi --prompt-file fix.md [--schema out.schema.json]
             [--timeout 30m] [--idle-timeout 0] [--dir <folder>]
 ```
 
-- **stdout:** the validated JSON when a schema is given, else the agent's final message. Nothing else is printed there.
+- **stdout:** the validated JSON when a schema is given, else the agent's final message (claude: the texts of all its `result` events, as a background task adds a later one). Nothing else is printed there.
 - **Exit code:** 0 success, 1 the call failed (error kind in `result.json`), 2 bad usage.
-- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, `reask`: `null` or `{"ok": …}`), `output.json`. A re-ask appends to the same `out.jsonl`.
+- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, `reask`: `null` or `{"ok": …}`, `permission_denied`: the tools the agent was refused, which does not fail the call), `output.json`. A re-ask appends to the same `out.jsonl`.
 - **`output.json`:** the validated JSON with a schema; without one, the final message as a JSON string.
 
 ### Adapters

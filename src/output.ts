@@ -22,11 +22,11 @@ export function compileSchema(schema: unknown): Schema {
 }
 
 // The agent's own checked value first, else the final message whole, else its last fenced block.
+// Fences start a line; a ``` inside a JSON string never does, as JSON strings hold no raw newline.
 function extract(p: Parsed): Checked {
   if (p.structured !== undefined) return { ok: true, value: p.structured };
-  const lastBlock = [...p.answer.matchAll(/```[\w-]*\n([\s\S]*?)```/g)].at(-1)?.[1];
+  const lastBlock = [...p.answer.matchAll(/^```[\w-]*\n([\s\S]*?)^```/gm)].at(-1)?.[1] ?? "";
   for (const t of [p.answer.trim(), lastBlock]) {
-    if (t === undefined) continue;
     try {
       return { ok: true, value: JSON.parse(t) };
     } catch {

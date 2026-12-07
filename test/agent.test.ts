@@ -28,6 +28,7 @@ interface Result {
   tokens: { input: number; output: number } | null;
   cost: number | null;
   reask: { ok: boolean } | null;
+  permission_denied: string[];
 }
 
 // Each test gets its own HOME, so the default folder never touches the real ~/.local/state/potok.
@@ -168,6 +169,27 @@ test("two result events: texts joined, any error fails", T, async () => {
   assert.match(bad.result().message, /boom/);
 });
 
+test("refused tools go to result.json, not into the answer", T, async () => {
+  const lines = readFileSync(okStream, "utf8").trim().split("\n");
+  const last = { ...JSON.parse(lines.at(-1)!), permission_denials: [{ tool_name: "Bash" }, { tool_name: "Bash" }] };
+  const s = setup({ FAKE_STREAM: streamFile([...lines.slice(0, -1), JSON.stringify(last)]) });
+  const r = await s.run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "done\n");
+  assert.equal(s.output(), "done");
+  assert.deepEqual(s.result().permission_denied, ["Bash"]);
+});
+
+test("a closed stdout reader is not a crash", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream });
+  const r = s.start();
+  r.child.stdout.destroy();
+  const out = await r.done;
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.stderr, "");
+  assert.equal(s.result().status, "ok");
+});
+
 test("missing agent binary is a spawn_error", T, async () => {
   const s = setup({ POTOK_CLAUDE_BIN: "/nonexistent/claude" });
   const r = await s.run();
@@ -185,15 +207,17 @@ test("timeout kills the tree, grandchild included", T, async () => {
   await until(() => dead(p.agent) && dead(p.grandchild));
 });
 
-test("SIGTERM to potok kills the tree and records killed", T, async () => {
-  const s = setup({ FAKE_HANG: "1" });
-  const r = s.start();
-  const p = await s.pids();
-  assert.ok(!dead(p.grandchild));
-  r.child.kill("SIGTERM");
-  assert.equal((await r.done).code, 1);
-  assert.equal(s.result().error, "killed");
-  await until(() => dead(p.agent) && dead(p.grandchild));
+test("SIGTERM or SIGHUP to potok kills the tree and records killed", T, async () => {
+  for (const sig of ["SIGTERM", "SIGHUP"] as const) {
+    const s = setup({ FAKE_HANG: "1" });
+    const r = s.start();
+    const p = await s.pids();
+    assert.ok(!dead(p.grandchild));
+    r.child.kill(sig);
+    assert.equal((await r.done).code, 1, sig);
+    assert.equal(s.result().error, "killed");
+    await until(() => dead(p.agent) && dead(p.grandchild));
+  }
 });
 
 test("an agent ignoring SIGTERM gets SIGKILL after the grace", T, async () => {
@@ -313,6 +337,16 @@ test("--schema: claude's structured output is the validated JSON on stdout", T, 
   assert.equal(argv[argv.indexOf("--json-schema") + 1], JSON.stringify(SCHEMA));
 });
 
+test("--schema: a follow-up result without structured_output keeps the checked value", T, async () => {
+  const lines = readFileSync(schemaOkStream, "utf8").trim().split("\n");
+  const { structured_output: _, ...followUp } = { ...JSON.parse(lines.at(-1)!), result: "background task done" };
+  const s = setup({ FAKE_STREAM: streamFile([...lines, JSON.stringify(followUp)]) });
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.output(), { word: "banana", n: 6 });
+  assert.equal(s.calls(), 1);
+});
+
 test("--schema: pi's answer parsed whole, or its last fenced block; the schema is in the prompt", T, async () => {
   const whole = setup({ FAKE_STREAM: piAnswer('{"word":"fig","n":3}') }, "pi");
   const r = await whole.run("--schema", whole.schemaFile);
@@ -323,6 +357,14 @@ test("--schema: pi's answer parsed whole, or its last fenced block; the schema i
   const r2 = await fenced.run("--schema", fenced.schemaFile);
   assert.equal(r2.code, 0, r2.stderr);
   assert.deepEqual(fenced.output(), { word: "kiwi", n: 4 });
+});
+
+test("--schema: a fence inside a JSON string does not end the block", T, async () => {
+  const s = setup({ FAKE_STREAM: piAnswer('Here:\n```json\n{"word":"use ```ts fences```","n":1}\n```\n') }, "pi");
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.output(), { word: "use ```ts fences```", n: 1 });
+  assert.equal(s.calls(), 1);
 });
 
 test("--schema: an invalid answer gets one tool-less re-ask in the same session", T, async () => {
