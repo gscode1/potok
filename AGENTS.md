@@ -19,7 +19,7 @@ Status: in progress: `potok agent` and the runner (`run`, `run --detach`, `list`
 ## Toolchain
 
 - Node 24 or later, TypeScript run directly by Node (type stripping); `npm run build` emits `dist/`.
-- The check command is `npm run check` (type-check of `src/` and `test/`, then `node --test`). CI runs it on every pull request, on Linux and macOS.
+- The check command is `npm run check` (type-check of `src/` and `test/`, then `node --test`). CI runs it on Linux for every pull request and on Linux and macOS after each merge to `main`; run it locally on macOS before merging.
 - Tests use a fake agent script, recorded agent event streams, temp dirs and no real clock dependency for deadlines. They must not depend on run order, fixed ports or paths outside a temp dir. Every test has a timeout.
 - Never run tests against the real `~/.local/state/potok`, a real pi-tick job or `~/.pi/agent`.
 - Real agent smoke runs (claude, pi) cost tokens: run them by hand when an adapter changes, not in CI.
@@ -30,8 +30,8 @@ Status: in progress: `potok agent` and the runner (`run`, `run --detach`, `list`
 - One worktree per change from a fresh `origin/main`: `git fetch && git worktree add ../worktrees/potok-<topic> -b <topic> origin/main`. The main checkout stays on `main` and gets no commits.
 - Small commits, one logical change each, imperative subjects. No WIP or fixup commits in a PR.
 - Push explicitly (`git push -u origin <topic>`) and open the PR with `gh pr create --fill`. The body has `Closes #<n>.`, what changed, why, and which checks ran.
-- Then run `gh pr checks <n> --watch`. If a check fails, fix it, push and watch again. Report the final CI result.
-- Merge only after checks pass: `gh pr merge --squash --delete-branch <n>`. Then pull `main`, remove the worktree and the local branch.
+- Then run `gh pr checks <n> --watch`. If a check fails, fix it, push and watch again. Report the final CI result. If the `main` run fails on macOS, fix it in a new PR at once.
+- Merge only after the Linux check and the local macOS check pass: `gh pr merge --squash --delete-branch <n>`. Then pull `main`, remove the worktree and the local branch.
 - Never force-push `main`, rewrite shared history, or bypass checks.
 
 ## Coding rules
