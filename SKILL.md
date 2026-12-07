@@ -1,6 +1,6 @@
 ---
 name: potok
-description: Write, validate, run, schedule and diagnose potok workflows, YAML files in .potok/ of shell steps and coding-agent calls (claude, pi). Use when asked to automate a multi-step job, pipeline or nightly job that mixes shell commands and agent calls, to run or check a workflow, to schedule one with pi-tick, or to find out why a potok run failed.
+description: Write, validate, run, schedule and diagnose potok workflows, YAML files in .potok/ of shell steps and coding-agent calls (claude, pi, codex). Use when asked to automate a multi-step job, pipeline or nightly job that mixes shell commands and agent calls, to run or check a workflow, to schedule one with pi-tick, or to find out why a potok run failed.
 ---
 
 # potok workflows
@@ -69,9 +69,9 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | --- | --- |
 | `id` | Required, `[a-z0-9_]+`, unique |
 | `run` | Shell command, `/bin/sh -c`. Never templated |
-| `agent` + `prompt` or `prompt_file` | `claude` or `pi`. `prompt_file` is relative to the workflow file |
+| `agent` + `prompt` or `prompt_file` | `claude`, `pi` or `codex`. `prompt_file` is relative to the workflow file |
 | `cwd` | Where the step runs, relative to the repo root (the default), or to the worktree of an isolated step |
-| `model`, `permission` | Agent steps. `permission: edit` (default) or `read` (read tools only, no shell) |
+| `model`, `permission` | Agent steps. `permission: edit` (default) or `read` (read tools only, no shell; codex keeps a shell in its read-only sandbox, where writes fail) |
 | `output_schema` | JSON Schema the output must match. Agents are asked for it and re-asked once; shell output is checked as is |
 | `verify` | Agent steps: a shell check after each attempt; non-zero exit fails the attempt (`verify_failed`) |
 | `attempts` | Total tries, default 1. An agent's next attempt is a fresh session, told the error and the verify output tail |
