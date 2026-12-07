@@ -49,6 +49,9 @@ export function readEvents(file: string): Event[] {
   });
 }
 
+// Where the run's latest session begins, its run_start or the last run_resume: a run_end after it ends the run.
+export const session = (events: Event[]) => Math.max(0, events.findLastIndex((e) => e.type === "run_start" || e.type === "run_resume"));
+
 // from pi-projects src/proc.ts: EPERM proves the pid exists; only ESRCH means gone.
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;

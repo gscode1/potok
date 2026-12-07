@@ -1,16 +1,18 @@
-// `potok run`: the steps of one workflow, up to 4 at a time (design.md, Layer 2 and Reliability).
+// `potok run` and `potok resume`: the steps of one workflow, up to 4 at a time (design.md, Layer 2 and Reliability).
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
-import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
-import { cost } from "./show.ts";
+import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, session, stateRoot, takeLock, type Event } from "./state.ts";
+import { cost, findRun } from "./show.ts";
 import { holds, human, Invalid, loadWorkflow, PARALLEL, render, resolveInputs, safe, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
 export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run] [--detach]";
+export const resumeUsage = "usage: potok resume <run-id> [--detach]";
 
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -38,6 +40,13 @@ interface Running {
   dir: string;
   pid?: number;
   done: Promise<void>;
+}
+// What a resume keeps and reruns: the kept steps' values, the steps to rerun in file order,
+// and each step's highest attempt so far.
+interface Resume {
+  steps: Values["steps"];
+  rerun: Step[];
+  base: Map<string, number>;
 }
 // Where a run failed.
 interface At {
@@ -91,12 +100,20 @@ const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-3
 const git = (args: string[]) => new Promise<void>((done, fail) =>
   execFile("git", args, (err, _out, stderr) => (err ? fail(new Error(`git ${args[2]} ${args[3]} failed: ${stderr?.trim() || err.message}`)) : done())));
 
+const hashFile = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const headOf = (dir: string) => spawnSync("git", ["-C", dir, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8" }).stdout?.trim() || null;
+// Bad usage, an invalid workflow or a refused resume: exit 2.
+function invalid(err: unknown): number {
+  for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(safe(`potok: ${l}`));
+  return 2;
+}
+
 // A lost run's steps may still be running: kill every attempt without a step_end, if its pid
 // is surely still that process. verify_start and step_start of one attempt may both match;
 // the agent's pid has ended by the time verify starts, and isSurely rules it out.
 async function killLost(runDir: string): Promise<void> {
   const events = readEvents(join(runDir, "events.jsonl"));
-  if (events.some((e) => e.type === "run_end")) return;
+  if (events.slice(session(events)).some((e) => e.type === "run_end")) return;
   const ended = new Set(events.filter((e) => e.type === "step_end").map((e) => `${e.step}/${e.attempt}`));
   const open = events.filter((e) => (e.type === "step_start" || e.type === "verify_start") && !ended.has(`${e.step}/${e.attempt}`));
   await Promise.all(open.map((e) => (isSurely(e.pid, e.pid_start) ? killTree(e.pid) : undefined)));
@@ -114,15 +131,16 @@ function dryRun(wf: Workflow, inputs: Record<string, string>): number {
 }
 
 // The runner goes into its own session, so it outlives the agent shell that started it.
-// The id is printed once its run_start is written; a busy runner exits 75 before that.
-async function startDetached(args: string[], name: string, runDir: string, id: string, lockFile: string): Promise<number> {
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "run", ...args, "--run-id", id], { detached: true, stdio: "ignore" });
+// `started` is printed once its run_start or run_resume is written; a busy runner exits 75 before that.
+async function startDetached(args: string[], name: string, started: string, ready: () => boolean, lockFile: string): Promise<number> {
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, ...args], { detached: true, stdio: "ignore" });
   let code: number | null | undefined;
   child.once("exit", (c) => (code = c));
   child.unref();
-  while (code === undefined && !existsSync(join(runDir, "events.jsonl"))) await new Promise((r) => setTimeout(r, 50));
-  if (code === undefined) {
-    console.log(`potok: ${name} started run ${id}`);
+  while (code === undefined && !ready()) await new Promise((r) => setTimeout(r, 50));
+  // A short run may have ended by now.
+  if (code === undefined || ready()) {
+    console.log(`potok: ${name} ${started}`);
     return 0;
   }
   if (code === 75) console.log(`potok: ${name} busy: run ${(readJson(lockFile) as { run_id?: string } | undefined)?.run_id ?? "?"} still running`);
@@ -149,60 +167,161 @@ export async function runCommand(args: string[]): Promise<number> {
     if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
   } catch (err) {
-    for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(safe(`potok: ${l}`));
-    return 2;
+    return invalid(err);
   }
   const wfDir = join(stateRoot(), repo.key, wf.name);
   mkdirSync(wfDir, { recursive: true, mode: 0o700 });
+  const runDir = join(wfDir, id);
+  if (detach) return startDetached(["run", ...args.filter((a) => a !== "--detach"), "--run-id", id], wf.name, `started run ${id}`, () => existsSync(join(runDir, "events.jsonl")), join(wfDir, "lock"));
+  return locked(wfDir, wf.name, id, () => execute(wf, inputs, repo, runDir, id));
+}
+
+// Runs `body` holding the workflow's lock, after killing what a lost run that held it left running.
+async function locked(wfDir: string, name: string, id: string, body: () => Promise<number>): Promise<number> {
   const lockFile = join(wfDir, "lock");
-  if (detach) return startDetached(args.filter((a) => a !== "--detach"), wf.name, join(wfDir, id), id, lockFile);
   const lock = takeLock(lockFile, { pid: process.pid, start: processStart(process.pid), run_id: id });
   if (lock.busy) {
-    console.log(`potok: ${wf.name} busy: run ${lock.busy.run_id} still running`);
+    console.log(`potok: ${name} busy: run ${lock.busy.run_id} still running`);
     return 75;
   }
   try {
     if (lock.stale) await killLost(join(wfDir, lock.stale.run_id));
-    return await execute(wf, inputs, repo, join(wfDir, id), id);
+    return await body();
   } finally {
     releaseLock(lockFile);
   }
 }
 
-async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo, runDir: string, id: string): Promise<number> {
+// What a resume of this run keeps and reruns (design.md, Reruns); throws why it refuses.
+function planResume(runDir: string, repo: Repo, id: string): { wf: Workflow; inputs: Record<string, string>; resume: Resume; notes: string[] } {
+  const ev = readEvents(join(runDir, "events.jsonl"));
+  const start = ev.find((e) => e.type === "run_start");
+  if (!start?.file_hash) throw new Error(`run ${id} was recorded before resume existed; run it from the start`);
+  const from = ev[session(ev)]!;
+  const end = ev.slice(session(ev)).findLast((e) => e.type === "run_end");
+  if (end?.status === "ok") throw new Error(`run ${id} ended ok; nothing to resume`);
+  // The same bytes, so step numbers, ids and inputs mean what they meant in the run.
+  const rel = relative(String(start.repo), String(start.file));
+  const file = join(repo.root, rel);
+  if (!existsSync(file) || hashFile(file) !== start.file_hash) throw new Error(`${rel} changed since run ${id}; run it from the start`);
+  const wf = loadWorkflow(file);
+  // Kept steps may have committed: their commits must be in this checkout.
+  const head = (end?.head ?? from.head) as string | null | undefined;
+  if (head && spawnSync("git", ["-C", repo.root, "merge-base", "--is-ancestor", head, "HEAD"]).status !== 0) {
+    throw new Error(`run ${id} got to ${head.slice(0, 7)}; HEAD ${repo.head?.slice(0, 7) ?? "(none)"} does not contain it`);
+  }
+  // A step's last end counts only if no attempt started after it and no later resume reran it.
+  // Attempt numbers continue from the highest seen, ended or not: killLost keys on step/attempt.
+  const last = new Map<string, Event>();
+  const base = new Map<string, number>();
+  const started = new Map<string, string>(); // the checkout each step last started in
+  let checkout = "";
+  for (const e of ev) {
+    const step = String(e.step);
+    if (e.type === "run_start" || e.type === "run_resume") checkout = String(e.repo);
+    if (e.type === "run_resume") for (const s of e.rerun as string[]) last.delete(s);
+    if (e.type === "step_start") {
+      last.delete(step);
+      started.set(step, checkout);
+    }
+    if (e.type === "step_end") last.set(step, e);
+    if (e.type === "step_start" || e.type === "step_end") base.set(step, Math.max(base.get(step) ?? 0, Number(e.attempt) || 0));
+  }
+  const steps = Object.create(null) as Values["steps"];
+  for (const s of wf.steps) {
+    const e = last.get(s.id);
+    const dir = join(runDir, "steps", `${String(s.n).padStart(2, "0")}-${s.id}`);
+    // A step whose worktree or output is gone cannot hand its work on.
+    const ok = e?.status === "ok" && existsSync(join(dir, "output.json")) && (!s.isolate || existsSync(join(dir, "wt")));
+    // Only an `if` skip is kept; a step skipped after a failure never ran.
+    const skipped = e?.status === "skipped" && String(e.message).startsWith("if ");
+    if (ok || skipped) steps[s.id] = { status: ok ? "ok" : "skipped", output: ok ? (readJson(join(dir, "output.json")) ?? null) : null, dir };
+  }
+  const seed = wf.steps.filter((s) => !steps[s.id]).map((s) => s.id);
+  const rerun = wf.steps.filter((s) => seed.includes(s.id) || seed.some((x) => s.ancestors.has(x)));
+  for (const s of rerun) delete steps[s.id];
+  const notes = rerun.filter((s) => started.has(s.id) && !s.isolate && (!s.agent || s.permission === "edit")).map((s) => `${s.id} may have left half-done changes in ${started.get(s.id)}`);
+  if (Object.keys(steps).length && repo.root !== from.repo) notes.push(`run ${id} ran in ${String(from.repo)}; uncommitted changes of its kept steps are not in this checkout`);
+  return { wf, inputs: start.inputs as Record<string, string>, resume: { steps, rerun, base }, notes };
+}
+
+export async function resumeCommand(args: string[]): Promise<number> {
+  let repo: Repo;
+  let runDir: string;
+  let id: string;
+  let detach: boolean;
+  try {
+    const { values: v, positionals } = parseArgs({ args, allowPositionals: true, options: { detach: { type: "boolean" } } });
+    if (positionals.length !== 1) throw new Invalid([resumeUsage]);
+    [id, detach] = [positionals[0]!, v.detach === true];
+    repo = findRepo(process.cwd());
+    const found = findRun(id);
+    if (!found) throw new Error(`no run ${id} in ${stateRoot()}`);
+    if (dirname(dirname(found)) !== join(stateRoot(), repo.key)) throw new Error(`run ${id} is not a run of this repository`);
+    runDir = found;
+    // A detached resume refuses here, where its reason can still be printed; the runner checks again under the lock.
+    if (detach) planResume(runDir, repo, id);
+  } catch (err) {
+    return invalid(err);
+  }
+  const wfDir = dirname(runDir);
+  const name = basename(wfDir);
+  const resumes = () => readEvents(join(runDir, "events.jsonl")).filter((e) => e.type === "run_resume").length;
+  if (detach) {
+    const before = resumes();
+    return startDetached(["resume", id], name, `resumed run ${id}`, () => resumes() > before, join(wfDir, "lock"));
+  }
+  return locked(wfDir, name, id, async () => {
+    // This run may be lost while another run took the lock after it: its steps may still run.
+    await killLost(runDir);
+    let plan: ReturnType<typeof planResume>;
+    try {
+      plan = planResume(runDir, repo, id);
+    } catch (err) {
+      return invalid(err);
+    }
+    for (const n of plan.notes) console.log(safe(`potok: ${name} ${n}`));
+    return execute(plan.wf, plan.inputs, repo, runDir, id, plan.resume);
+  });
+}
+
+async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo, runDir: string, id: string, resume?: Resume): Promise<number> {
   mkdirSync(join(runDir, "steps"), { recursive: true, mode: 0o700 });
   const emit = (e: Event) => appendEvent(join(runDir, "events.jsonl"), e);
   const t0 = Date.now();
-  emit({
-    type: "run_start", workflow: wf.name, file: wf.file, inputs, repo: repo.root, cwd: process.cwd(), head: repo.head,
-    pid: process.pid, pid_start: processStart(process.pid), potok_version: pkg.version,
-  });
-  console.log(`potok: ${wf.name} run ${id}`);
+  const proc = { repo: repo.root, cwd: process.cwd(), head: repo.head, pid: process.pid, pid_start: processStart(process.pid), potok_version: pkg.version };
+  if (resume) emit({ type: "run_resume", ...proc, rerun: resume.rerun.map((s) => s.id) });
+  else emit({ type: "run_start", workflow: wf.name, file: wf.file, file_hash: hashFile(wf.file), inputs, ...proc });
+  console.log(resume ? `potok: ${wf.name} resumes run ${id}: rerun ${resume.rerun.map((s) => s.id).join(", ") || "nothing"}` : `potok: ${wf.name} run ${id}`);
   keepAwake(process.pid);
 
   // No prototype: a step may be named __proto__.
-  const values: Values = { inputs, steps: Object.create(null) as Values["steps"] };
-  const counts = { ran: 0, skipped: 0, cost: 0 };
+  const values: Values = { inputs, steps: resume?.steps ?? (Object.create(null) as Values["steps"]) };
+  const pending = resume ? [...resume.rerun] : [...wf.steps]; // not started
+  const counts = { ran: 0, skipped: 0, kept: wf.steps.length - pending.length, cost: 0 };
   const failures: string[] = []; // failed with continue_on_error
-  const pending = [...wf.steps]; // not started
+  // A resumed step's attempts go on from its last one, with a fresh budget.
+  const base = (step: Step) => resume?.base.get(step.id) ?? 0;
+  const attemptOf = (step: Step, attempt: number) => (base(step) + step.attempts > 1 && attempt ? ` attempt ${attempt}/${base(step) + step.attempts}` : "");
   const running = new Map<string, Running>(); // each from its folder to its output
   let failed: At | undefined; // the first failure without continue_on_error: it fails the run
   let ended = false;
   let killing: Promise<unknown> | undefined;
 
   const progress = (step: Step, attempt: number, o: { status: string; error?: string | null }, ms?: number) =>
-    console.log(`potok: ${wf.name} ${step.id} ${o.status}${o.error ? ` (${o.error})` : ""}${step.attempts > 1 && attempt ? ` attempt ${attempt}/${step.attempts}` : ""}${ms === undefined ? "" : ` in ${human(ms)}`}`);
+    console.log(`potok: ${wf.name} ${step.id} ${o.status}${o.error ? ` (${o.error})` : ""}${attemptOf(step, attempt)}${ms === undefined ? "" : ` in ${human(ms)}`}`);
 
   // Writes run_end and prints the summary line, once. `at` is the step that failed the run.
   const finish = (error: string | null, message = "", at?: { step: Step; attempt: number }): number => {
     ended = true;
     const ms = Date.now() - t0;
     const status = error ? "failed" : failures.length ? "ok_with_errors" : "ok";
-    const where = at ? ` at ${at.step.id} (${error})${at.step.attempts > 1 ? ` attempt ${at.attempt}/${at.step.attempts}` : ""}` : ` (${error})`;
+    const where = at ? ` at ${at.step.id} (${error})${attemptOf(at.step, at.attempt)}` : ` (${error})`;
     const summary = error
       ? `potok: ${wf.name} failed${where} after ${human(ms)}: ${safe(message.split("\n")[0]!.slice(0, 300))} · run ${id}`
-      : `potok: ${wf.name} ${status} in ${human(ms)} · ${counts.ran} ran, ${counts.skipped} skipped${failures.length ? `, failed: ${failures.join(", ")}` : ""}${counts.cost ? ` · ${cost(counts.cost)}` : ""} · run ${id}`;
-    emit({ type: "run_end", status, error, step: at?.step.id ?? null, summary });
+      : `potok: ${wf.name} ${status} in ${human(ms)} · ${counts.ran} ran, ${counts.skipped} skipped${counts.kept ? `, ${counts.kept} kept` : ""}${failures.length ? `, failed: ${failures.join(", ")}` : ""}${counts.cost ? ` · ${cost(counts.cost)}` : ""} · run ${id}`;
+    // Where the next resume must start from: steps may have committed in the checkout.
+    emit({ type: "run_end", status, error, step: at?.step.id ?? null, summary, head: headOf(repo.root) });
     console.log(summary);
     return error ? 1 : 0;
   };
@@ -306,7 +425,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const runStep = async (r: Running): Promise<void> => {
     const { step, dir } = r;
     try {
-      mkdirSync(dir, { mode: 0o700 });
+      mkdirSync(dir, { recursive: true, mode: 0o700 }); // a resumed step reuses its folder
       if (step.if && !holds(step.if, values)) {
         writeJson(join(dir, "output.json"), null);
         emit({ type: "step_end", step: step.id, attempt: 0, status: "skipped", error: null, message: `if ${step.if.ref} ${step.if.op} ${step.if.value} is false` });
@@ -319,14 +438,21 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       const prompt = step.prompt === undefined ? "" : render(step.prompt, values);
       writeFileSync(join(dir, step.agent ? "prompt.md" : "cmd"), step.agent ? prompt : step.run!, { mode: 0o600 });
       if (step.agent && step.schema) writeJson(join(dir, "schema.json"), step.schema);
-      // At the run's starting commit; a failure is internal, so it is not retried.
+      // At the HEAD where this run or resume started; a failure is internal, so it is not retried.
       if (step.isolate) {
-        await git(["-C", repo.root, "worktree", "add", "--detach", join(dir, "wt"), repo.head ?? "HEAD"]);
+        const wt = join(dir, "wt");
+        // A rerun gets a fresh worktree, so a fix committed since the run reaches it.
+        if (resume) {
+          await git(["-C", repo.root, "worktree", "remove", "--force", wt]).catch(() => {});
+          rmSync(wt, { recursive: true, force: true });
+          await git(["-C", repo.root, "worktree", "prune"]);
+        }
+        await git(["-C", repo.root, "worktree", "add", "--detach", wt, repo.head ?? "HEAD"]);
         if (ended) return;
       }
       let o: Outcome | undefined;
-      let attempt = 0;
-      while (attempt < step.attempts) {
+      let attempt = base(step);
+      while (attempt < base(step) + step.attempts) {
         r.attempt = ++attempt;
         const adir = join(dir, `attempt-${attempt}`);
         mkdirSync(adir, { mode: 0o700 });
@@ -340,8 +466,8 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         const ms = Date.now() - t;
         counts.cost += o.cost ?? 0;
         if (!step.agent) writeJson(join(adir, "result.json"), { status: o.status, error: o.error, message: o.message, ms });
-        // The worktree's HEAD: equal to run_start.head when the step did not commit.
-        const commit = step.isolate ? { commit: spawnSync("git", ["-C", join(dir, "wt"), "rev-parse", "HEAD"], { encoding: "utf8" }).stdout?.trim() || null } : {};
+        // The worktree's HEAD: equal to the head it started at when the step did not commit.
+        const commit = step.isolate ? { commit: headOf(join(dir, "wt")) } : {};
         emit({ type: "step_end", step: step.id, attempt, status: o.status, error: o.error, message: o.message, ms, tokens: o.tokens ?? null, cost: o.cost ?? null, ...commit });
         progress(step, attempt, o, ms);
         // A kill or a missing program will not go better a second time; after another step failed the run, no more tries.
@@ -374,7 +500,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         if (ended || failed || running.size >= PARALLEL) break;
         if (![...step.ancestors].every((id) => Object.hasOwn(values.steps, id))) continue;
         pending.splice(pending.indexOf(step), 1);
-        const r: Running = { step, attempt: 1, dir: join(runDir, "steps", `${String(step.n).padStart(2, "0")}-${step.id}`), done: Promise.resolve() };
+        const r: Running = { step, attempt: base(step) + 1, dir: join(runDir, "steps", `${String(step.n).padStart(2, "0")}-${step.id}`), done: Promise.resolve() };
         running.set(step.id, r);
         r.done = runStep(r);
       }
