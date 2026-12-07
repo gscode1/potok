@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { agentCommand, agentUsage } from "./agent.ts";
+import { runCommand, runUsage } from "./runner.ts";
 import { validateCommand } from "./workflow.ts";
 
 // Resolves from both src/ and dist/, so the version lives only in package.json.
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-const usage = `usage: potok [--help | --version]\n       potok validate <file>\n       ${agentUsage.replace("usage: ", "")}`;
+const usage = `usage: potok [--help | --version]\n       potok validate <file>\n       ${runUsage.replace("usage: ", "")}\n       ${agentUsage.replace("usage: ", "")}`;
 const [arg, ...rest] = process.argv.slice(2);
 
 // Exit through process.exitCode, so stdout is not cut off on a pipe.
@@ -16,6 +17,8 @@ if (arg === undefined || arg === "--help" || arg === "-h") {
   console.log(pkg.version);
 } else if (arg === "agent") {
   process.exitCode = await agentCommand(rest);
+} else if (arg === "run") {
+  process.exitCode = await runCommand(rest);
 } else if (arg === "validate") {
   process.exitCode = validateCommand(rest);
 } else {

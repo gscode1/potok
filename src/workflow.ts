@@ -241,6 +241,23 @@ export function holds(c: Cond, v: Values): boolean {
   return (got === c.value) === (c.op === "==");
 }
 
+// `--input name=value` pairs over the defaults; unknown and missing names are errors.
+export function resolveInputs(wf: Workflow, pairs: string[]): Record<string, string> {
+  const given: Record<string, string> = {};
+  const errors: string[] = [];
+  for (const p of pairs) {
+    const [k, v] = [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)];
+    if (!p.includes("=") || !Object.hasOwn(wf.inputs, k)) errors.push(`--input ${p}: inputs are ${Object.keys(wf.inputs).join(", ") || "none"}, given as name=value`);
+    else given[k] = v;
+  }
+  for (const [k, i] of Object.entries(wf.inputs)) {
+    if (given[k] === undefined && i.default !== undefined) given[k] = i.default;
+    if (given[k] === undefined) errors.push(`input ${k} is required: --input ${k}=<value>`);
+  }
+  if (errors.length) throw new Invalid(errors);
+  return given;
+}
+
 // Every attempt runs to its timeout, and verify gets the same timeout again.
 export function worstCaseMs(wf: Workflow): number {
   return wf.steps.reduce((sum, s) => sum + s.timeoutMs * s.attempts * (s.verify ? 2 : 1), 0);
