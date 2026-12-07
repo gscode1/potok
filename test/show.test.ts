@@ -134,8 +134,8 @@ test("show lists the run's inputs", T, () => {
   assert.doesNotMatch(s.p("show", s.p("log", "demo").stdout.split(" ")[0]!).stdout, /\ninputs:/); // none, no line
 });
 
-test("the transcript: text and tool calls from recorded claude, pi and codex streams", T, () => {
-  const lines = (agent: "claude" | "pi" | "codex", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
+test("the transcript: text and tool calls from recorded claude, pi, codex and agy streams", T, () => {
+  const lines = (agent: "claude" | "pi" | "codex" | "agy", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
   assert.deepEqual(lines("claude", "claude-bad-model.jsonl").at(-1)?.startsWith("✗ success: "), true);
   assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
@@ -143,6 +143,11 @@ test("the transcript: text and tool calls from recorded claude, pi and codex str
   assert.deepEqual(lines("codex", "codex-tool.jsonl"), ["→ shell /bin/zsh -lc 'printf hi > note.txt'", "done"]);
   assert.deepEqual(lines("codex", "codex-edit.jsonl"), ["I’ll add the requested file with `apply_patch`.", "→ edit /work/repo/edit.txt", "done"]);
   assert.match(lines("codex", "codex-bad-model.jsonl").at(-1)!, /^✗ The 'nonexistent-9' model/);
+  assert.deepEqual(lines("agy", "agy-tool.jsonl"), ["→ run_command echo hi > note.txt", "done\n"]);
+  assert.deepEqual(lines("agy", "agy-killed.jsonl"), ["→ run_command sleep 4242", "✗ interrupted"]);
+  assert.match(lines("agy", "agy-bad-model.jsonl").at(-1)!, /^✗ invalid model selection/);
+  const denied = { event: "step_update", step_update: { step_type: "tool", state: "ERROR", tool_name: "write_file", tool_info: { error: { message: "Permission denied for write_file(/x)" } } } };
+  assert.deepEqual(agents.agy.render(denied), ["✗ Permission denied for write_file(/x)"]);
   assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);
   const why = "x".repeat(300);
   const structured = { type: "assistant", message: { content: [{ type: "tool_use", name: "StructuredOutput", input: { fixed: false, why } }] } };

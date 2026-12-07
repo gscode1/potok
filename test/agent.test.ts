@@ -22,6 +22,14 @@ const reaskOkStream = fixture("claude-reask-ok.jsonl");
 const codexOk = fixture("codex-ok.jsonl");
 const codexBadModel = fixture("codex-bad-model.jsonl");
 const codexKilled = fixture("codex-killed.jsonl");
+// Recorded from real agy 1.5.25 calls with potok's argv; paths scrubbed to /work/repo, init's tool list trimmed.
+// agy-schema-first and agy-reask are the two calls of one forced re-ask. agy-reask-json-schema is an older
+// re-ask with --json-schema, whose structured_output wrapped the answer; agy-missing-conv resumes an unknown id.
+const agyOk = fixture("agy-ok.jsonl");
+const agyBadModel = fixture("agy-bad-model.jsonl");
+const agyKilled = fixture("agy-killed.jsonl");
+const agySchemaFirst = fixture("agy-schema-first.jsonl");
+const agyReask = fixture("agy-reask.jsonl");
 const SCHEMA = { type: "object", properties: { word: { type: "string" }, n: { type: "integer" } }, required: ["word", "n"], additionalProperties: false };
 
 interface Result {
@@ -42,7 +50,7 @@ function setup(env: Record<string, string> = {}, agent = "claude") {
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, POTOK_CODEX_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, POTOK_CODEX_BIN: fake, POTOK_AGY_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
   const schemaFile = join(tmp, "out.schema.json");
   writeFileSync(schemaFile, JSON.stringify(SCHEMA, null, 2));
   const start = (...extra: string[]) => {
@@ -603,4 +611,106 @@ test("--schema: a codex thread that cannot be resumed is schema_invalid", T, asy
 test("agentEnv drops codex's nesting markers, keeps its login and home", () => {
   const env = agentEnv({ CODEX_THREAD_ID: "t", CODEX_SESSION_ID: "s", CODEX_CI: "1", CODEX_SANDBOX: "seatbelt", CODEX_SANDBOX_NETWORK_DISABLED: "1", CODEX_HOME: "/h", CODEX_API_KEY: "k", OPENAI_API_KEY: "k" });
   assert.deepEqual(Object.keys(env).sort(), ["CODEX_API_KEY", "CODEX_HOME", "GIT_TERMINAL_PROMPT", "OPENAI_API_KEY"]);
+});
+
+const agyLines = (file: string) => readFileSync(file, "utf8").trim().split("\n");
+const AGY_NONE = ["command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp", "unsandboxed"].map((k) => `${k}(*)`);
+const agyDenied = (argv: string[]): unknown => JSON.parse(argv[argv.indexOf("--settings") + 1]!).permissions.deny;
+
+test("agy: result response on stdout, conversation id as session, step tokens, no cost", T, async () => {
+  const s = setup({ FAKE_STREAM: agyOk }, "agy");
+  const r = await s.run("--model", "gemini-4-hydrogen-low");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "pong\n");
+  const res = s.result();
+  assert.equal(res.session_id, JSON.parse(agyLines(agyOk)[0]!).conversation_id);
+  assert.deepEqual(res.tokens, { input: 11112, output: 13 }); // output_tokens already counts the thinking tokens
+  assert.equal(res.cost, null);
+  const argv = s.argv();
+  assert.deepEqual(argv.slice(0, 4), ["--input-format", "stream-json", "--output-format", "stream-json"]);
+  assert.ok(argv.includes("--dangerously-skip-permissions") && argv.includes("--disable-slash-commands"));
+  assert.deepEqual(agyDenied(argv), ["mcp(*)"]);
+  assert.equal(argv[argv.indexOf("--model") + 1], "gemini-4-hydrogen-low");
+  assert.ok(!argv.includes("--conversation") && !argv.includes("--json-schema"));
+  assert.equal(argv.at(-1), "-p=");
+  assert.ok(!argv.some((a) => a.includes("say done")));
+  assert.equal(s.stdin(), '{"event":"user","message":{"role":"user","content":"/say done"}}\n');
+});
+
+test("agy --permission read exits 2: repo hooks cannot be turned off", T, async () => {
+  const s = setup({ FAKE_STREAM: agyOk }, "agy");
+  const r = await s.run("--permission", "read");
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--permission read: agy has no read mode: it cannot turn off repo hooks \(\.agents\/hooks\.json\)/);
+  assert.equal(s.calls(), 0);
+});
+
+test("agy: a bad model fails as agent_error; a cut-off stream fails; a killed turn is killed", T, async () => {
+  const s = setup({ FAKE_STREAM: agyBadModel, FAKE_EXIT: "1" }, "agy");
+  assert.equal((await s.run()).code, 1);
+  assert.equal(s.result().error, "agent_error");
+  assert.match(s.result().message, /^invalid model selection \(--model "nonexistent-9"/);
+  const t = setup({ FAKE_STREAM: streamFile(agyLines(agyOk).slice(0, -1)) }, "agy");
+  assert.equal((await t.run()).code, 1);
+  assert.match(t.result().message, /agy ended without a final event \(exit 0\)/);
+  // agy writes an ERROR "interrupted" result on SIGTERM.
+  const k = setup({ FAKE_STREAM: agyKilled, FAKE_HANG: "1" }, "agy");
+  const run = k.start();
+  const p = await k.pids();
+  process.kill(run.child.pid!, "SIGTERM");
+  assert.equal((await run.done).code, 1);
+  assert.equal(k.result().error, "killed");
+  await until(() => dead(p.agent) && dead(p.grandchild));
+});
+
+test("--schema: the agy re-ask resumes the conversation with every tool denied; tokens are this call's steps", T, async () => {
+  const pattern = join(mkdtempSync(join(tmpdir(), "potok-schema-")), "s.json");
+  writeFileSync(pattern, JSON.stringify({ type: "object", properties: { answer: { type: "string", pattern: "^four-[0-9]+$" } }, required: ["answer"] }));
+  const s = setup({ FAKE_STREAMS: [agySchemaFirst, agyReask].join(",") }, "agy");
+  const r = await s.run("--schema", pattern);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.output(), { answer: "four-4" });
+  const res = s.result();
+  assert.deepEqual(res.reask, { ok: true });
+  // result.usage is cumulative over the conversation; the steps are not.
+  assert.deepEqual(res.tokens, { input: 11173 + 2566 + 9124, output: 238 + 80 });
+  const conv = JSON.parse(agyLines(agySchemaFirst)[0]!).conversation_id;
+  assert.equal(res.session_id, conv);
+  assert.match(JSON.parse(s.stdin()).message.content, /\n\nEnd your answer with one fenced json code block matching this JSON Schema:\n\{"type":"object"/);
+  const argv = s.argv(2);
+  assert.deepEqual(argv.slice(-3), ["--conversation", conv, "-p="]);
+  assert.deepEqual(agyDenied(argv), AGY_NONE);
+  assert.ok(!argv.includes("--json-schema"));
+});
+
+test("--schema: agy's structured_output is ignored; the re-ask is decided from the answer text", T, async () => {
+  // The recorded structured_output {"answer":"{\"answer\": \"FOUR\"}"} matches this schema; the response does not.
+  const schema = join(mkdtempSync(join(tmpdir(), "potok-schema-")), "s.json");
+  writeFileSync(schema, JSON.stringify({ type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false }));
+  const s = setup({ FAKE_STREAMS: [agyOk, fixture("agy-reask-json-schema.jsonl")].join(",") }, "agy");
+  assert.equal((await s.run("--schema", schema)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /neither JSON nor ends with a fenced JSON block/);
+  const fenced = streamFile(agyLines(agyReask).map((l) => {
+    const e = JSON.parse(l);
+    if (e.result) e.result.response = 'Fixed:\n```json\n{"answer":"FOUR"}\n```\n';
+    return JSON.stringify(e);
+  }));
+  const t = setup({ FAKE_STREAMS: [agyOk, fenced].join(",") }, "agy");
+  assert.equal((await t.run("--schema", schema)).code, 0);
+  assert.deepEqual(t.output(), { answer: "FOUR" });
+});
+
+test("--schema: an agy conversation that cannot be resumed is schema_invalid", T, async () => {
+  const s = setup({ FAKE_STREAMS: [agyOk, fixture("agy-missing-conv.jsonl")].join(","), FAKE_EXIT: "1" }, "agy");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /^the re-ask failed: conversation ".*" not found/);
+});
+
+test("agentEnv drops agy's nesting markers, keeps its login and config", () => {
+  const markers = ["AGENT", "AGENTAPI_EXE", "CONVERSATION_ID", "CSRF_TOKEN", "LS_ADDRESS", "LS_VERSION", "SOURCE_METADATA", "TRAJECTORY_ID"];
+  const kept = { ANTIGRAVITY_APP_DATA_DIR: "/d", ANTIGRAVITY_PROJECT_ID: "p", AGY_ADC_AUTH: "1", AGY_LLM_GATEWAY_API_KEY: "k", GEMINI_API_KEY: "k" };
+  const env = agentEnv({ ...Object.fromEntries(markers.map((m) => [`ANTIGRAVITY_${m}`, "x"])), ...kept });
+  assert.deepEqual(Object.keys(env).sort(), [...Object.keys(kept), "GIT_TERMINAL_PROMPT"].sort());
 });

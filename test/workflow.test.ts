@@ -195,9 +195,15 @@ steps:
   for (const want of [
     /^unknown field "extra"$/, /^name is required/, /^input x: give either { default/,
     /^step a: model is for agent steps only$/, /^step a: unknown field "iff"$/, /^step a: id is used twice$/,
-    /^step a: agent must be one of: claude, pi, codex$/, /^step a: give either prompt or prompt_file$/,
+    /^step a: agent must be one of: claude, pi, codex, agy$/, /^step a: give either prompt or prompt_file$/,
     /^step a: attempts must be/, /^step a: bad duration: 5 minutes/, /^step c: give either run or agent$/, /^step d: output_schema: schema is invalid/,
   ]) assert.ok(e.some((l) => want.test(l)), `missing ${want} in:\n${e.join("\n")}`);
+});
+
+test("an agy step cannot read: agy has no read mode", T, () => {
+  assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: agy\n    permission: read\n    prompt: x\n"),
+    ["step a: permission read: agy has no read mode: it cannot turn off repo hooks (.agents/hooks.json), which run shell commands"]);
+  assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: agy\n    prompt: x\n"), []);
 });
 
 test("references must point at inputs and steps above, and declared fields", T, () => {
