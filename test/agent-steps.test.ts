@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { alive, cli, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
+import { alive, cli, commitAll, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
 const leaked: number[] = [];
@@ -129,6 +129,18 @@ steps:
   assert.equal(readFileSync(join(dir, "attempt-3/prompt.md"), "utf8"),
     "Fix it.\n\n## Previous attempt failed\n\nverify_failed: verify exit 1: still failing 1\n\nThe last 4 KB of the verify output:\n\n```\nstill failing 1\n```\n");
   assert.deepEqual(events(s).filter((e) => e.type === "verify").map((e) => e.exit), [1, 1, 0]);
+});
+
+test("an isolated agent step and its verify run in the step's worktree", T, () => {
+  const s = setup(`name: iso\nsteps:\n  - id: a\n    agent: claude\n    isolate: worktree\n    prompt: Edit.\n    verify: test -e made && pwd > "$POTOK_STEP_DIR/verify-pwd"\n`,
+    { FAKE_RUN: `pwd > "$POTOK_STEP_DIR/agent-pwd"; touch made` });
+  commitAll(s.repo);
+  const r = run(s);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const dir = join(runDir(s.home), "steps/01-a");
+  assert.equal(readFileSync(join(dir, "agent-pwd"), "utf8"), `${join(dir, "wt")}\n`);
+  assert.equal(readFileSync(join(dir, "verify-pwd"), "utf8"), `${join(dir, "wt")}\n`);
+  assert.ok(!existsSync(join(s.repo, "made")));
 });
 
 test("a missing agent is a spawn_error and is not retried", T, () => {

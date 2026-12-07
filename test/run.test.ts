@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { alive, cli, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
+import { alive, cli, commitAll, git, gitEnv, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
 const leaked: number[] = [];
@@ -486,4 +486,197 @@ test("SIGTERM while draining: the first failure stays the run's", T, async () =>
   assert.match(last(r.out()), /^potok: dt failed at a \(exit_code\) after \d+s: exit 3 · run /);
   assert.deepEqual(events(runDirs(s.home)[0]!).slice(-2).map((e) => [e.type, e.step, e.error]), [["step_end", "b", "killed"], ["run_end", "a", "exit_code"]]);
   await waitFor("the grandchild to die", () => !alive(pid));
+});
+
+// isolate: worktree (design.md, Parallel steps). Real git in temp repos; steps commit as gitEnv's author.
+function isoSetup(yaml: string) {
+  const s = setup(yaml);
+  mkdirSync(join(s.repo, "sub"));
+  writeFileSync(join(s.repo, "sub/x"), "x\n");
+  writeFileSync(join(s.repo, "f"), "main\n");
+  const head = commitAll(s.repo);
+  return { ...s, head, env: { ...s.env, ...gitEnv } };
+}
+const worktrees = (repo: string) => git(repo, "worktree", "list", "--porcelain").stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+const commits = (run: string) => Object.fromEntries(events(run).filter((e) => e.type === "step_end").map((e) => [e.step, e.commit]));
+
+test("isolated steps run side by side in their own worktrees at the starting commit, removed after an ok run", T, () => {
+  const s = isoSetup(`
+name: iso
+steps:
+  - id: a
+    depends_on: []
+    isolate: worktree
+    run: |
+      set -e
+      [ ! -e loose ]
+      pwd > "$POTOK_STEP_DIR/pwd"
+      echo a > f; git add f; git commit -qm a
+  - id: b
+    depends_on: []
+    isolate: worktree
+    cwd: sub
+    run: |
+      set -e
+      pwd > "$POTOK_STEP_DIR/pwd"
+      echo b > ../f; echo new > ../untracked
+  - id: c
+    run: cat "$POTOK_STEP_A_DIR/wt/f" "$POTOK_STEP_B_DIR/wt/f" > "$POTOK_STEP_DIR/both"
+`);
+  writeFileSync(join(s.repo, "loose"), "not committed\n");
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /^potok: iso ok in \d+s · 3 ran, 0 skipped · run /);
+  const [run] = runDirs(s.home);
+  const file = (f: string) => readFileSync(join(run!, "steps", f), "utf8");
+  assert.equal(file("01-a/pwd"), `${join(run!, "steps/01-a/wt")}\n`);
+  assert.equal(file("02-b/pwd"), `${join(run!, "steps/02-b/wt/sub")}\n`);
+  assert.equal(file("03-c/both"), "a\nb\n");
+  const c = commits(run!);
+  assert.match(String(c.a), /^[0-9a-f]{40}$/);
+  assert.notEqual(c.a, s.head);
+  assert.equal(c.b, s.head); // b did not commit
+  assert.equal(c.c, undefined); // not isolated
+  // Both removed, modified and untracked files too; the main checkout is as it was.
+  for (const st of ["01-a", "02-b"]) assert.ok(!existsSync(join(run!, "steps", st, "wt")), st);
+  assert.deepEqual(worktrees(s.repo), [s.repo]);
+  assert.equal(git(s.repo, "rev-parse", "HEAD").stdout.trim(), s.head);
+  assert.equal(readFileSync(join(s.repo, "f"), "utf8"), "main\n");
+  assert.ok(existsSync(join(s.repo, "loose")));
+});
+
+test("an ok_with_errors run removes the ok step's worktree and keeps the failed one's", T, () => {
+  const s = isoSetup(`
+name: coe
+steps:
+  - id: a
+    depends_on: []
+    isolate: worktree
+    run: "true"
+  - id: b
+    depends_on: []
+    isolate: worktree
+    continue_on_error: true
+    run: echo x > f; exit 3
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /ok_with_errors .* failed: b · run /);
+  const [run] = runDirs(s.home);
+  assert.ok(!existsSync(join(run!, "steps/01-a/wt")));
+  assert.equal(readFileSync(join(run!, "steps/02-b/wt/f"), "utf8"), "x\n");
+  assert.deepEqual(worktrees(s.repo), [s.repo, join(run!, "steps/02-b/wt")]);
+});
+
+test("a run that fails at a later step keeps the ok step's worktree", T, () => {
+  const s = isoSetup(`name: later\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n  - id: b\n    run: exit 1\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 1);
+  assert.match(last(r.stdout), /^potok: later failed at b \(exit_code\)/);
+  const [run] = runDirs(s.home);
+  assert.ok(existsSync(join(run!, "steps/01-a/wt/f")));
+  assert.deepEqual(worktrees(s.repo), [s.repo, join(run!, "steps/01-a/wt")]);
+});
+
+test("attempts reuse the step's worktree; an if-skipped isolated step gets none", T, () => {
+  const s = isoSetup(`
+name: att
+steps:
+  - id: a
+    isolate: worktree
+    attempts: 2
+    run: |
+      [ -e marker ] && exit 0; touch marker; exit 1
+  - id: b
+    isolate: worktree
+    if: steps.a.status == failed
+    run: "true"
+`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(ends(run!), [["a", "failed", "exit_code", 1], ["a", "ok", null, 2], ["b", "skipped", null, 0]]);
+  assert.deepEqual(readdirSync(join(run!, "steps/02-b")), ["output.json"]);
+  assert.deepEqual(worktrees(s.repo), [s.repo]);
+});
+
+test("four isolated steps get their worktrees side by side", T, () => {
+  const ids = ["s1", "s2", "s3", "s4"];
+  const all = ids.map((id) => `[ -e "$POTOK_RUN_DIR/${id}" ]`).join(" && ");
+  const s = isoSetup(`name: four\nsteps:\n${ids.map((id) => `  - id: ${id}\n    depends_on: []\n    isolate: worktree\n    run: |\n      touch "$POTOK_RUN_DIR/${id}"; ${waitIn(all, "exit 0")}\n`).join("")}`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  assert.deepEqual(ends(runDirs(s.home)[0]!).map((e) => e[1]), ["ok", "ok", "ok", "ok"]);
+  assert.deepEqual(worktrees(s.repo), [s.repo]);
+});
+
+test("two workflows with isolated steps run in one repo at once", T, async () => {
+  const s = isoSetup("");
+  const sync = tempDir();
+  const wf = (name: string, other: string) => `name: ${name}\nsteps:\n  - id: a\n    isolate: worktree\n    run: |\n      touch "${sync}/${name}"; ${waitIn(`[ -e "${sync}/${other}" ]`, "exit 0")}\n`;
+  writeFileSync(join(s.repo, "one.yaml"), wf("one", "two"));
+  writeFileSync(join(s.repo, "two.yaml"), wf("two", "one"));
+  const go = (f: string) => {
+    const child = spawn(process.execPath, [cli, "run", f], { cwd: s.repo, env: testEnv(s.home, s.env) });
+    return new Promise<number | null>((r) => child.on("close", r));
+  };
+  assert.deepEqual(await Promise.all([go("one.yaml"), go("two.yaml")]), [0, 0]);
+  assert.deepEqual(worktrees(s.repo), [s.repo]);
+});
+
+test("a worktree that cannot be added fails the step as internal, without retry", T, () => {
+  // A repository without commits has no starting commit.
+  const s = setup(`name: nocommit\nsteps:\n  - id: a\n    isolate: worktree\n    attempts: 3\n    run: "true"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1);
+  assert.match(last(r.stdout), /^potok: nocommit failed at a \(internal\) attempt 1\/3 after \d+s: Error: git worktree add failed: fatal: invalid reference: HEAD · run /);
+  const [run] = runDirs(s.home);
+  assert.ok(!existsSync(join(run!, "steps/01-a/wt")));
+  assert.deepEqual(ends(run!), [["a", "failed", "internal", 1]]);
+});
+
+test("SIGTERM keeps every worktree", T, async () => {
+  const s = isoSetup(`name: kill\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n  - id: b\n    isolate: worktree\n    run: ${JSON.stringify(HANG)}\n`);
+  const r = start(s);
+  const pid = await grandchild(s);
+  await waitFor("b's start", () => events(runDirs(s.home)[0]!).some((e) => e.type === "step_start" && e.step === "b"));
+  r.child.kill("SIGTERM");
+  assert.equal(await r.done, 1);
+  assert.match(last(r.out()), /^potok: kill failed at b \(killed\)/);
+  await waitFor("the grandchild to die", () => !alive(pid));
+  const [run] = runDirs(s.home);
+  assert.deepEqual(worktrees(s.repo), [s.repo, join(run!, "steps/01-a/wt"), join(run!, "steps/02-b/wt")]);
+});
+
+test("a branch made in a worktree stays in the repo after the worktree is removed", T, () => {
+  const s = isoSetup(`name: br\nsteps:\n  - id: a\n    isolate: worktree\n    run: git switch -qc topic && git commit -qm empty --allow-empty\n`);
+  assert.equal(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env }).status, 0);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(worktrees(s.repo), [s.repo]);
+  assert.equal(git(s.repo, "rev-parse", "topic").stdout.trim(), commits(run!).a);
+});
+
+test("a worktree that cannot be removed changes neither the exit code nor the summary", T, () => {
+  // A locked worktree needs `remove -f -f`.
+  const s = isoSetup(`name: locked\nsteps:\n  - id: a\n    isolate: worktree\n    run: git worktree lock "$(pwd)"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /^potok: locked ok in \d+s · 1 ran, 0 skipped · run /);
+  assert.equal(r.stderr, "");
+  assert.ok(existsSync(join(runDirs(s.home)[0]!, "steps/01-a/wt")));
+});
+
+test("a run started in a linked worktree on a detached HEAD isolates from that HEAD", T, () => {
+  const s = isoSetup(`name: tick\nsteps:\n  - id: a\n    isolate: worktree\n    run: git rev-parse HEAD > "$POTOK_STEP_DIR/head"\n`);
+  const tick = join(tempDir(), "tick");
+  assert.equal(git(s.repo, "worktree", "add", "-q", "--detach", tick).status, 0);
+  writeFileSync(join(tick, "g"), "tick\n");
+  const head = commitAll(tick);
+  assert.notEqual(head, s.head);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: tick, env: s.env });
+  assert.equal(r.status, 0, r.stdout);
+  const [run] = runDirs(s.home);
+  assert.equal(events(run!)[0]!.head, head);
+  assert.equal(readFileSync(join(run!, "steps/01-a/head"), "utf8"), `${head}\n`);
+  assert.deepEqual(worktrees(s.repo), [s.repo, tick]);
 });
