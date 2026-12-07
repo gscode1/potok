@@ -180,6 +180,16 @@ test("refused tools go to result.json, not into the answer", T, async () => {
   assert.deepEqual(s.result().permission_denied, ["Bash"]);
 });
 
+test("a closed stdout reader is not a crash", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream });
+  const r = s.start();
+  r.child.stdout.destroy();
+  const out = await r.done;
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.stderr, "");
+  assert.equal(s.result().status, "ok");
+});
+
 test("missing agent binary is a spawn_error", T, async () => {
   const s = setup({ POTOK_CLAUDE_BIN: "/nonexistent/claude" });
   const r = await s.run();

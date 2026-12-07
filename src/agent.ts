@@ -270,6 +270,8 @@ export async function agentCommand(args: string[]): Promise<number> {
       return 1;
     }
     const text = o.schema ? JSON.stringify(value) : String(value);
+    // A closed reader (`| head`) is not a failure: result.json already says ok, and a stack trace would end stderr.
+    process.stdout.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
     process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
     return 0;
   } catch (err) {
