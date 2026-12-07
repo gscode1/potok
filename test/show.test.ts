@@ -101,6 +101,17 @@ test("a lost run ends at its last event, its unfinished step shows lost; no run_
   assert.ok(!bare.stdout.includes("NaN"), bare.stdout);
 });
 
+test("show lists the run's inputs", T, () => {
+  const s = setup();
+  writeFileSync(join(s.repo, ".potok/in.yaml"), "name: in\ninputs:\n  suite: { default: basic }\nsteps:\n  - id: t\n    run: exit 1\n");
+  assert.equal(s.p("run", ".potok/in.yaml", "--input", "suite=edge").status, 1);
+  const id = s.p("log", "in").stdout.split(" ")[0]!;
+  assert.match(s.p("show", id).stdout, /^potok: in failed .*\ninputs: suite=edge\n {2}t /);
+  assert.deepEqual((JSON.parse(s.p("show", id, "--json").stdout) as { inputs: unknown }).inputs, { suite: "edge" });
+  s.p("run", ".potok/demo.yaml");
+  assert.doesNotMatch(s.p("show", s.p("log", "demo").stdout.split(" ")[0]!).stdout, /\ninputs:/); // none, no line
+});
+
 test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {
   const lines = (agent: "claude" | "pi", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
@@ -108,6 +119,9 @@ test("the transcript: text and tool calls from recorded claude and pi streams", 
   assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
   assert.match(lines("pi", "pi-model-error.jsonl").at(-1)!, /^✗ /);
   assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);
+  const why = "x".repeat(300);
+  const structured = { type: "assistant", message: { content: [{ type: "tool_use", name: "StructuredOutput", input: { fixed: false, why } }] } };
+  assert.deepEqual(agents.claude.render(structured), [`→ StructuredOutput {"fixed":false,"why":"${why}"}`]);
 });
 
 test("show finds a run by id alone, from outside the repo", T, () => {

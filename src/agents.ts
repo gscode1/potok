@@ -132,7 +132,9 @@ export const agents = {
     },
     render: (e) => {
       const content = ((e.type === "assistant" && (e.message as Json | undefined)?.content) || []) as Json[];
-      const lines = content.flatMap((c) => (c.type === "tool_use" ? [tool(c.name, c.input)] : textsOf([c])));
+      // StructuredOutput is the agent's answer, not a tool call to skim: shown whole.
+      const call = (c: Json) => (c.name === "StructuredOutput" ? `→ StructuredOutput ${JSON.stringify(c.input)}` : tool(c.name, c.input));
+      const lines = content.flatMap((c) => (c.type === "tool_use" ? [call(c)] : textsOf([c])));
       return e.type === "result" && e.is_error ? [...lines, `✗ ${String(e.subtype)}: ${String(e.result ?? "")}`] : lines;
     },
   },

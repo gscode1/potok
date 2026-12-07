@@ -45,7 +45,7 @@ export function readRun(dir: string) {
   const last = status === "lost" ? ev.at(-1) : end;
   if (status === "lost") for (const s of steps.values()) if (s.status === "running") s.status = "lost";
   return {
-    run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), status, started: start.t ?? null,
+    run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), inputs: (start.inputs ?? {}) as Record<string, string>, status, started: start.t ?? null,
     ms: (last ? Date.parse(String(last.t)) : Date.now()) - Date.parse(String(start.t)) || 0, cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
     summary: end ? String(end.summary) : null, failed_step: failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
   };
@@ -124,6 +124,8 @@ function show(id: string, step: string | undefined, json: boolean): number {
     return 0;
   }
   say(r.summary ?? `potok: ${r.workflow} ${r.status} · run ${r.run_id} · ${human(r.ms)}${r.cost ? ` · ${cost(r.cost)}` : ""}`);
+  // An input often explains a failure (a suite, a target) and is in neither the summary nor the steps.
+  if (Object.keys(r.inputs).length) say(`inputs: ${Object.entries(r.inputs).map(([k, v]) => `${k}=${v}`).join(" ")}`);
   for (const s of r.steps) {
     const tokens = s.tokens.input + s.tokens.output;
     say(`  ${s.step.padEnd(16)} ${s.status.padEnd(8)} ${s.attempts > 1 ? `${s.attempts} attempts ` : ""}${s.status === "skipped" ? "" : human(s.ms)}${tokens ? ` · ${tokens} tokens` : ""}${s.cost ? ` · ${cost(s.cost)}` : ""}${s.error ? ` · ${s.error}` : ""}`.trimEnd());
