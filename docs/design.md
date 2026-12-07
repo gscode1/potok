@@ -276,7 +276,7 @@ Agents and pi-tick start workflows the same way, through the `potok` CLI.
 
 ### From any coding agent
 
-A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support.
+A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `SKILL.md` and `examples/` sit at the package root, so the installed package folder is the skill folder (for Claude Code, a link to it in `~/.claude/skills/potok`).
 
 - **"Create a workflow that …":** write `.potok/<name>.yaml` with a `description`, run `potok validate` and `potok run --dry-run`, then one real run.
 - **"Run the fix_tests workflow" (now or from time to time):** `potok list` to find it, `potok run .potok/<name>.yaml --detach`, then `potok show <run-id> --json` until it ends, and reply with the summary line. On `busy`, report the run already in progress.
@@ -334,8 +334,8 @@ Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built f
 
 - [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
 - [x] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
-- [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
-- [ ] SKILL.md, with the review's example workflows as test cases
+- [x] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
+- [x] SKILL.md, with the example workflows in `examples/` as test cases
 - [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
 - [ ] v1.1: `depends_on`, parallel steps and `isolate: worktree`
 - [ ] Resume, then codex, agy and opencode adapters
