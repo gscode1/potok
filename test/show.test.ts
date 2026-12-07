@@ -119,6 +119,9 @@ test("the transcript: text and tool calls from recorded claude and pi streams", 
   assert.deepEqual(lines("pi", "pi-ok.jsonl"), ["PELICAN-7"]);
   assert.match(lines("pi", "pi-model-error.jsonl").at(-1)!, /^✗ /);
   assert.deepEqual(agents.pi.render({ type: "tool_execution_start", toolName: "bash", args: { command: "npm  test\n--x" } }), ["→ bash npm test --x"]);
+  const why = "x".repeat(300);
+  const structured = { type: "assistant", message: { content: [{ type: "tool_use", name: "StructuredOutput", input: { fixed: false, why } }] } };
+  assert.deepEqual(agents.claude.render(structured), [`→ StructuredOutput {"fixed":false,"why":"${why}"}`]);
 });
 
 test("show finds a run by id alone, from outside the repo", T, () => {
