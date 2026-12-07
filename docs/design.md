@@ -4,7 +4,7 @@ Dec 7, 2026
 
 ## Summary
 
-Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,850 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
+Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,950 lines (tests not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
 
 - **Goal:** workflows that a coding agent can write on request, and that run when you or an agent start them, or on a schedule through pi-tick, and that can be diagnosed when they fail.
 - **Two ways to run, equally supported:** any coding agent (via SKILL.md: `potok list`, `potok run --detach`, `potok show`), and pi-tick on a schedule.
@@ -25,7 +25,7 @@ No existing tool handles agent CLIs correctly, and the closest one, Dagu, would 
 | [pi-taskflow](https://github.com/heggria/taskflow) (81★) | DAG with 12 phase types, many agents | About 122k lines; rejected as over-engineered |
 | Pi workflow packages ([pi-subagents](https://github.com/nicobailon/pi-subagents), [pi-extensible-workflows](https://github.com/vekexasia/pi-extensible-workflows)) | JS-scripted workflows | Pi only; schedules last only while a Pi session is open |
 | [agent-workflow-sdk](https://github.com/dankosorkin/agent-workflow-sdk) (0★) | Python graph, checkpoints | No shell steps in its declarative format, no CLI to run a workflow |
-| **potok (chosen)** | Exactly the needed parts, pi-projects adapters | About 1,850 lines to write and maintain |
+| **potok (chosen)** | Exactly the needed parts, pi-projects adapters | About 1,950 lines to write and maintain |
 
 What would reopen the question: needing a web UI, approvals or many hosts; the runner passing about 2,000 lines; or resume and parallel steps proving hard to get right. Dagu's runner could then be used with `potok agent` as a custom harness, and layer 1 carries over unchanged.
 
@@ -38,33 +38,33 @@ pi-tick and any agent start the runner; the runner runs shell steps itself and e
 `potok agent` runs one headless agent call and reports honestly whether it worked. The runner uses it for every agent step, and anyone can call it directly.
 
 ```
-potok agent --agent claude|pi|codex --prompt-file fix.md [--schema out.schema.json]
+potok agent --agent claude|pi|codex|agy --prompt-file fix.md [--schema out.schema.json]
             [--model sonnet] [--cwd .] [--permission edit|read]
             [--timeout 30m] [--idle-timeout 0] [--dir <folder>]
 ```
 
 - **stdout:** the validated JSON when a schema is given, else the agent's final message (claude: the texts of all its `result` events, as a background task adds a later one). Nothing else is printed there.
 - **Exit code:** 0 success, 1 the call failed (error kind in `result.json`), 2 bad usage.
-- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, cost `null` for an agent that reports none (codex), `reask`: `null` or `{"ok": …}`, `permission_denied`: the tools the agent was refused, which does not fail the call), `output.json`. A re-ask appends to the same `out.jsonl`.
+- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, cost `null` for an agent that reports none (codex, agy), `reask`: `null` or `{"ok": …}`, `permission_denied`: the tools the agent was refused, which does not fail the call), `output.json`. A re-ask appends to the same `out.jsonl`.
 - **`output.json`:** the validated JSON with a schema; without one, the final message as a JSON string.
 
 ### Adapters
 
-One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set. The prompt goes on stdin (each CLI reads a piped stdin as the prompt; codex with `-`), so `ps` does not show it. claude and pi take the session id potok gives them; codex picks its own thread id, which `result.json` records and the re-ask resumes.
+One table entry per agent in one module, copied from pi-projects `src/agents.ts` and marked `// from pi-projects <file>`. Each builds the command, parses the event stream and decides success from the final event, because exit codes lie: pi exits 0 on a model error, and claude can report success with `is_error` set. The prompt goes on stdin (each CLI reads a piped stdin as the prompt; codex with `-`; agy only as one `stream-json` user message, with `-p=` and slash commands off), so `ps` does not show it. claude and pi take the session id potok gives them; codex and agy pick their own thread or conversation id, which `result.json` records and the re-ask resumes. agy's `result.usage` counts the whole conversation, so its tokens are summed from the call's finished `agent_response` steps.
 
 | Agent | Event stream | Schema enforced by the agent | Session resume | Version |
 | --- | --- | --- | --- | --- |
 | claude | `-p --output-format stream-json --verbose` | `--json-schema` | `--resume` / `--session-id` | 1 |
 | pi | `-p --mode json` | No | `--session-id` | 1 |
 | codex | `exec --json` | No (`--output-schema` needs OpenAI-strict schemas: every property required, `additionalProperties: false`) | `exec resume <id>` | 1.x |
-| agy | `--print --output-format stream-json` | `--json-schema` | `--conversation` | later |
+| agy | `--input-format stream-json --output-format stream-json -p=` | No (`--json-schema` retries inside agy and can wrap a wrong answer in the schema, which then passes: seen on a re-ask) | `--conversation <id>` | 1.x |
 | opencode | `run --format json` | No | `--session` | later |
 
 ### Output check and re-ask
 
-1. Take the agent's own checked value (claude's `structured_output`), else the last final message. claude gets the schema with `--json-schema`; pi and codex get it appended to the prompt.
+1. Take the agent's own checked value (claude's `structured_output`), else the last final message. claude gets the schema with `--json-schema`; pi, codex and agy get it appended to the prompt.
 2. Parse the message whole, else its last fenced JSON block, and validate it against the schema with ajv (draft 2020-12, `format` not checked), even when the agent enforced the schema itself. A schema file that does not compile is bad usage (exit 2).
-3. On failure, or when claude gives up on its own check (`error_max_structured_output_retries`), resume the same session once with all tools off (claude `--resume <id> --tools ""`, which keeps its `StructuredOutput` tool; pi `--no-tools` with the same `--session-id`; codex `exec resume <thread id>` in its read-only sandbox with the shell tool off), asking for only the JSON, listing the errors and repeating the schema. The re-ask cannot touch files (codex keeps `apply_patch`, but the sandbox rejects the write: verified) and runs inside the call's timeout. No re-ask after a signal or once the time is up.
+3. On failure, or when claude gives up on its own check (`error_max_structured_output_retries`), resume the same session once with all tools off (claude `--resume <id> --tools ""`, which keeps its `StructuredOutput` tool; pi `--no-tools` with the same `--session-id`; codex `exec resume <thread id>` in its read-only sandbox with the shell tool off; agy `--conversation <id>` with every permission kind denied), asking for only the JSON, listing the errors and repeating the schema. The re-ask cannot touch files (codex keeps `apply_patch`, but the sandbox rejects the write; agy's shell, file and URL tools are refused: verified) and runs inside the call's timeout. No re-ask after a signal or once the time is up.
 4. Still invalid, the re-ask failed, or the session cannot be resumed (pi only warns and starts a new one): exit with `schema_invalid` and the reason. A re-ask killed or out of time ends `killed` or `timeout`.
 
 ### Processes
@@ -77,11 +77,12 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 
 New work: pi-projects runs every agent with one fixed full-access set of flags.
 
-- `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist, pi's default tools, and codex `--dangerously-bypass-approvals-and-sandbox` (its `workspace-write` sandbox blocks a worktree's `.git` and the network).
+- `edit` (default): pi-projects' flags, for example claude `--permission-mode dontAsk` with its tool allowlist, pi's default tools, codex `--dangerously-bypass-approvals-and-sandbox` (its `workspace-write` sandbox blocks a worktree's `.git` and the network), and agy `--dangerously-skip-permissions` with `mcp(*)` denied. claude also denies its subagent and scheduling tools; agy cannot: its deny rules name only the kinds `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `download_url`, `mcp` and `unsandboxed`, so `schedule`, `invoke_subagent`, `define_subagent`, `send_message` and `manage_task` stay (a `manage_task(*)` rule did not stop the tool: verified).
 - `read`: only read tools and no shell: claude `--tools Read,Grep,Glob` with hooks off (`--settings '{"disableAllHooks":true}'`), pi `--tools read,grep,find,ls --no-approve` (project-local files ignored). codex instead keeps its shell inside its read-only OS sandbox (Seatbelt on macOS, Landlock on Linux; `-c sandbox_mode="read-only"`), with approvals off, a core-only shell environment and web search off: commands run, writes fail. Read mode limits the agent's tools; it is not a sandbox against untrusted repo config, except codex's.
+- agy has no `read`: `potok validate` and `potok agent` refuse it. agy runs a repo's `.agents/hooks.json` and the operator's global hooks, which run shell commands, even with every tool denied (verified), and no setting turns them off.
 - codex always runs with `--ignore-user-config` and with hooks, plugins and apps off. That drops the operator's `config.toml`: MCP servers, a custom `model_provider` (the login stays) and project trust, so a project `.codex/config.toml` never loads (verified).
 
-Agents are not sandboxed, except codex in read mode; scheduled jobs run in a pi-tick worktree.
+Agents are not sandboxed, except codex in read mode; agy hooks run in every call, the re-ask included; scheduled jobs run in a pi-tick worktree.
 
 ## Layer 2: the runner
 
@@ -264,7 +265,7 @@ Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_ti
 
 ### Summary line
 
-`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary. Costs under half a cent show as `<$0.01`, here and in `log` and `show`. A run's cost covers only agents that report one (claude, pi; not codex).
+`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary. Costs under half a cent show as `<$0.01`, here and in `log` and `show`. A run's cost covers only agents that report one (claude, pi; not codex or agy).
 
 ```
 potok: fix_tests ok in 4m12s · 1 ran, 2 skipped · $0.42 · run 20261207-030000-ab12
@@ -320,7 +321,7 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 ### Later
 
 - **Shared agent module:** `potok agent`'s adapters and process helpers become one module for pi-tick, pi-projects and `potok`. Building the command line stays in each tool, because sessions, permissions and tool lists differ.
-- **More adapters:** agy and opencode, as listed in Layer 1.
+- **More adapters:** opencode, as listed in Layer 1.
 - **Pi extension `pi-potok`:** a `workflow_run` tool, `/potok` command and live view.
 - **Rex:** remote hosts follow pi-projects Rex mode: the host runs `potok` with its own state, and the local side calls `rex -S <host> run --wait --keep-open -s <session> -- potok <op>`, pushes the workflow with `rex cp` and pulls the run folder back. Plain-file state and a CLI for every operation keep this cheap.
 
@@ -330,20 +331,20 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 
 | In | Out |
 | --- | --- |
-| `potok agent` with claude and pi adapters (codex in 1.x) | agy, opencode adapters |
+| `potok agent` with claude and pi adapters (codex and agy in 1.x) | opencode adapter |
 | Shell and agent steps in order, `if`, `verify`, `attempts`, `continue_on_error` | Parallel steps (v1.1), loops beyond `verify`, approval gates, cost budgets, an expression language |
 | Run state, lock, lost detection, resume | Secret inputs, run pruning |
 | `list`, `validate`, `run [--dry-run] [--detach]`, `resume [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
 | npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
 
-Size: about 1,850 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters). About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
+Size: about 1,950 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters). About 600 are `potok agent`, built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
 
 ### Risks
 
 | Risk | Mitigation |
 | --- | --- |
 | Success detection, re-ask or tree kill fail under launchd in a pi-tick worktree (PATH, login, detached HEAD) | Next step 1 tests exactly this before the runner exists |
-| The runner grows into another taskflow | Cap at about 1,850 lines; every new field needs a real workflow that cannot be written without it |
+| The runner grows into another taskflow | Cap at about 1,950 lines; every new field needs a real workflow that cannot be written without it |
 | Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared module later fixes it once for all tools |
 | `potok` or agents not on `PATH` under launchd | `spawn_error` in the summary; `pi-tick doctor` does not check that `potok` is on `PATH`, so step 1 covers it |
 | A detached run dies with its agent's session | It is a separate process group and outlives the agent's shell; `potok show` reports `lost` if it dies |
@@ -359,5 +360,6 @@ Size: about 1,850 lines, tests not counted (raised from 1,500 to 1,600 by the op
 - [x] v1.1: `isolate: worktree`
 - [x] `potok resume`
 - [x] codex adapter
-- [ ] agy and opencode adapters
+- [x] agy adapter
+- [ ] opencode adapter
 - [ ] Extract the shared agent module

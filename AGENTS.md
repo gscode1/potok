@@ -2,7 +2,7 @@
 
 ## Project
 
-potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo) of *steps*, each a shell command or an *agent call*. Steps run one after another unless `depends_on` lets them run side by side (up to 4), optionally each in its own git worktree (`isolate: worktree`). Two layers: `potok agent` runs one headless coding-agent call (claude, pi, codex; agy and opencode later) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
+potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo) of *steps*, each a shell command or an *agent call*. Steps run one after another unless `depends_on` lets them run side by side (up to 4), optionally each in its own git worktree (`isolate: worktree`). Two layers: `potok agent` runs one headless coding-agent call (claude, pi, codex, agy; opencode later) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
 
 Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`, `list`, `log`, `show`, `validate`), SKILL.md, parallel steps (`depends_on`) and `isolate: worktree` work; more adapters are next. `docs/design.md` is the one design page; read it first. This repo file is canonical; the original Claude Doc is no longer updated. Use the design page's terms in code (workflow, step, run, attempt, verify, agent call, run folder, events, summary line, adapter). Do not invent synonyms.
 
@@ -10,7 +10,7 @@ Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`,
 
 ## Keep it small
 
-- Size budget: about 1,850 lines of source, tests not counted, raised by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters (`docs/design.md`, Scope, risks and next steps > Version 1). Exceeding it needs an explicit operator decision.
+- Size budget: about 1,950 lines of source, tests not counted, raised by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters (`docs/design.md`, Scope, risks and next steps > Version 1). Exceeding it needs an explicit operator decision.
 - Every new workflow field, command, error kind or state needs a real workflow that cannot be written without it. Before adding one, ask whether a sentence in SKILL.md would do.
 - One design page. No separate decision log, no multi-round adversarial reviews.
 - No abstraction with only one implementation. Agent adapters are a plain table, one entry per agent.
@@ -22,7 +22,7 @@ Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`,
 - The check command is `npm run check` (type-check of `src/` and `test/`, then `node --test`). CI runs it on Linux for every pull request and on Linux and macOS after each merge to `main`; run it locally on macOS before merging.
 - Tests use a fake agent script, recorded agent event streams, temp dirs and no real clock dependency for deadlines. They must not depend on run order, fixed ports or paths outside a temp dir. Every test has a timeout.
 - Never run tests against the real `~/.local/state/potok`, a real pi-tick job or `~/.pi/agent`.
-- Real agent smoke runs (claude, pi, codex) cost tokens: run them by hand when an adapter changes, not in CI.
+- Real agent smoke runs (claude, pi, codex, agy) cost tokens: run them by hand when an adapter changes, not in CI.
 
 ## Git workflow
 
