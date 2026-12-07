@@ -96,7 +96,7 @@ Shell steps never see `{{…}}`; they read environment variables, usually with `
 - `$POTOK_INPUT_<NAME>`, `$POTOK_STEP_<ID>_STATUS`, `$POTOK_STEP_<ID>_OUTPUT` (path to its `output.json`), `$POTOK_STEP_<ID>_DIR`, names upper-cased.
 - Every step inherits potok's environment, so `GH_TOKEN` and agent logins work. There are no secret inputs; pass secrets through the environment.
 
-Prompts take `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects render as JSON; a skipped or failed step's values render empty. For long data, point the agent at a file (`{{steps.commits.dir}}/output.json`) instead of pasting it. Give an agent step an `output_schema` whenever a later step reads its fields; `potok validate` then checks every `output.<field>` reference.
+Prompts take `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects render as JSON; a skipped or failed step's values render empty. Other `{{ … }}`, such as Jinja or Go templates, stay as written; field names may be camelCase. For long data, point the agent at a file (`{{steps.commits.dir}}/output.json`) instead of pasting it. Give an agent step an `output_schema` whenever a later step reads its fields; `potok validate` then checks every `output.<field>` reference.
 
 An agent step's output is its validated JSON, or without a schema its final message as a JSON string. A skipped or failed step's output is `null`.
 
@@ -134,7 +134,7 @@ potok run .potok/fix_tests.yaml --detach          # prints: potok: fix_tests sta
 potok show <run-id> --json                        # repeat, a minute apart, until status is not running
 ```
 
-`--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step that was running). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
+`--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step whose status is `lost`). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
 
 ## Diagnosing a failed run
 

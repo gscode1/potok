@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { agents, events, type AgentName } from "./agents.ts";
 import { findRepo, isSameProcess, readEvents, stateRoot } from "./state.ts";
-import { human, loadWorkflow } from "./workflow.ts";
+import { human, loadWorkflow, safe } from "./workflow.ts";
 
 interface StepView {
   step: string;
@@ -19,7 +19,8 @@ interface StepView {
 }
 
 const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
-const ls = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
+// Folders only: a stray file such as .DS_Store is not a repo, workflow or run.
+const ls = (dir: string, files = false) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => files || d.isDirectory()).map((d) => d.name) : []);
 const runsOf = (wfDir: string) => ls(wfDir).filter((f) => RUN_ID.test(f)).sort().reverse();
 
 // Status comes from events alone: no run_end and a dead runner is a lost run.
@@ -40,16 +41,16 @@ export function readRun(dir: string) {
   }
   const failed = [...steps.values()].filter((s) => s.status === "failed").at(-1);
   const status = end ? String(end.status) : isSameProcess(Number(start.pid), start.pid_start as string | null) ? "running" : "lost";
+  // A lost run ended, as far as anyone knows, at its last event; so did its unfinished step.
+  const last = status === "lost" ? ev.at(-1) : end;
+  if (status === "lost") for (const s of steps.values()) if (s.status === "running") s.status = "lost";
   return {
     run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), status, started: start.t ?? null,
-    ms: (end ? Date.parse(String(end.t)) : Date.now()) - Date.parse(String(start.t)), cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
+    ms: (last ? Date.parse(String(last.t)) : Date.now()) - Date.parse(String(start.t)) || 0, cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
     summary: end ? String(end.summary) : null, failed_step: failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
   };
 }
 
-// Transcripts, messages and outputs come from agents and untrusted repos: control
-// characters other than newline and tab would reach the terminal as escape sequences.
-export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 const say = (text: string) => console.log(safe(text));
 // Under half a cent rounds to $0.00, which reads as free.
 export const cost = (c: number) => (!c ? "" : c < 0.005 ? "<$0.01" : `$${c.toFixed(2)}`);
@@ -88,7 +89,7 @@ export function showCommand(cmd: "list" | "log" | "show", args: string[]): numbe
       }
       return 0;
     }
-    for (const f of ls(join(repo.root, ".potok")).filter((f) => f.endsWith(".yaml")).sort()) {
+    for (const f of ls(join(repo.root, ".potok"), true).filter((f) => f.endsWith(".yaml")).sort()) {
       try {
         const wf = loadWorkflow(join(repo.root, ".potok", f));
         const last = runsOf(join(repoDir, wf.name))[0];
@@ -118,7 +119,8 @@ function show(id: string, step: string | undefined, json: boolean): number {
     return 0;
   }
   if (json) {
-    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    // JSON.stringify leaves U+007F to U+009F raw; they are terminal controls too.
+    process.stdout.write(`${JSON.stringify(r, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)}\n`);
     return 0;
   }
   say(r.summary ?? `potok: ${r.workflow} ${r.status} · run ${r.run_id} · ${human(r.ms)}${r.cost ? ` · ${cost(r.cost)}` : ""}`);

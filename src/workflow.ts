@@ -55,9 +55,9 @@ const NAME = /^[a-z0-9_]+$/;
 const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
 const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error"];
 const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
-// Only `{{ a.b.c }}` is a template; other braces, such as Go's `{{ .Foo }}`, stay as written.
-const TEMPLATE = /\{\{\s*([a-z0-9_.]+)\s*\}\}/g;
-const COND = /^\s*([a-z0-9_.]+)\s*(==|!=)\s*(.*?)\s*$/;
+// Only `{{ inputs.… }}` and `{{ steps.… }}` are templates: Go's `{{ .Foo }}` or Jinja's `{{ x }}` stay as written.
+const TEMPLATE = /\{\{\s*((?:inputs|steps)\.[\w.-]+)\s*\}\}/g;
+const COND = /^\s*([\w.-]+)\s*(==|!=)\s*(.*?)\s*$/;
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -86,7 +86,7 @@ export function loadWorkflow(file: string): Workflow {
   const name = typeof doc.name === "string" && NAME.test(doc.name) ? doc.name : "";
   if (!name) errors.push("name is required and must match [a-z0-9_]+");
   if (doc.description !== undefined && typeof doc.description !== "string") errors.push("description must be text");
-  const inputs: Workflow["inputs"] = {};
+  const inputs: Workflow["inputs"] = Object.create(null); // no prototype: inputs may be named __proto__
   if (doc.inputs !== undefined && !isObject(doc.inputs)) errors.push("inputs must be a mapping");
   for (const [k, v] of Object.entries(isObject(doc.inputs) ? doc.inputs : {})) {
     const at = `input ${k}`;
@@ -204,7 +204,7 @@ function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors
   for (const [, ref] of (step.prompt ?? "").matchAll(TEMPLATE)) check(ref!, "prompt", ["output", "output.<field>", "dir"]);
   if (step.if) {
     check(step.if.ref, "if", ["status", "output.<field>"]);
-    if (step.if.ref.endsWith(".status") && !["ok", "failed", "skipped"].includes(step.if.value)) {
+    if (/^steps\.[^.]+\.status$/.test(step.if.ref) && !["ok", "failed", "skipped"].includes(step.if.value)) {
       errors.push(`step ${step.id}: if compares a status with "${step.if.value}"; a status is ok, failed or skipped`);
     }
   }
@@ -238,7 +238,7 @@ export function holds(c: Cond, v: Values): boolean {
 
 // `--input name=value` pairs over the defaults; unknown and missing names are errors.
 export function resolveInputs(wf: Workflow, pairs: string[]): Record<string, string> {
-  const given: Record<string, string> = {};
+  const given: Record<string, string> = Object.create(null);
   const errors: string[] = [];
   for (const p of pairs) {
     const [k, v] = [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)];
@@ -264,6 +264,9 @@ export function warnings(wf: Workflow): string[] {
     .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
 }
 
+// Text from agents and untrusted repos: control characters other than newline and tab would reach the terminal as escapes.
+export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
 export function human(ms: number): string {
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
@@ -282,7 +285,7 @@ export function validateCommand(args: string[]): number {
     wf = loadWorkflow(args[0]!);
   } catch (err) {
     const lines = err instanceof Invalid ? err.errors : [(err as Error).message];
-    for (const l of lines) console.error(`potok: ${args[0]}: ${l}`);
+    for (const l of lines) console.error(safe(`potok: ${args[0]}: ${l}`));
     return 2;
   }
   for (const w of warnings(wf)) console.log(`potok: warning: ${w}`);

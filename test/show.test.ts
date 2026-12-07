@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,6 +71,36 @@ test("show: running, then lost when the runner is gone", T, async () => {
   assert.equal(s.p("run", ".potok/hang.yaml").status, 0);
 });
 
+test("stray files in the state folders are ignored", T, () => {
+  const s = setup();
+  s.p("run", ".potok/demo.yaml");
+  const id = s.p("log").stdout.split(" ")[0]!;
+  const root = join(s.home, ".local/state/potok");
+  writeFileSync(join(root, ".DS_Store"), "");
+  writeFileSync(join(root, readdirSync(root).find((f) => f !== ".DS_Store")!, ".DS_Store"), "");
+  const log = s.p("log");
+  assert.deepEqual([log.status, log.stdout.split(" ")[0], log.stderr], [0, id, ""]);
+  assert.equal(s.p("show", id).status, 0);
+});
+
+test("a lost run ends at its last event, its unfinished step shows lost; no run_start is no NaN", T, () => {
+  const home = tempDir("potok-home-");
+  const wf = join(home, ".local/state/potok/x-000000/w");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  const write = (id: string, ...ev: object[]) => {
+    mkdirSync(join(wf, id), { recursive: true });
+    writeFileSync(join(wf, id, "events.jsonl"), ev.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  };
+  write("20260101-000000-0001", { type: "run_start", t: "2026-01-01T00:00:00Z", workflow: "w", pid: dead, pid_start: null },
+    { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
+  write("20260101-000000-0002", { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
+  const lost = JSON.parse(potok(["show", "20260101-000000-0001", "--json"], { home }).stdout) as { status: string; ms: number; steps: { status: string }[] };
+  assert.deepEqual([lost.status, lost.ms, lost.steps[0]!.status], ["lost", 5000, "lost"]);
+  const bare = potok(["show", "20260101-000000-0002"], { home });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.ok(!bare.stdout.includes("NaN"), bare.stdout);
+});
+
 test("the transcript: text and tool calls from recorded claude and pi streams", T, () => {
   const lines = (agent: "claude" | "pi", file: string) => events(readFileSync(fixture(file), "utf8")).flatMap((e) => agents[agent].render(e));
   assert.deepEqual(lines("claude", "claude-ok.jsonl"), ["→ Bash echo hi", "done"]);
@@ -101,6 +131,21 @@ test("show escapes control characters from agents and repos", T, () => {
   assert.ok(!show.includes("\x1b"), show);
   assert.match(show, /exit 1: red \\x1b\[31mX/);
   assert.ok(JSON.parse(s.p("show", id, "--json").stdout).steps[0].message.includes("\x1b"));
+});
+
+test("--json escapes C1 controls; validate and run escape the workflow file's text", T, () => {
+  const s = setup();
+  writeFileSync(join(s.repo, ".potok/c1.yaml"), "name: c1\nsteps:\n  - id: a\n    run: |\n      printf 'x\\302\\233y\\n'; exit 1\n");
+  s.p("run", ".potok/c1.yaml");
+  const json = s.p("show", s.p("log", "c1").stdout.split(" ")[0]!, "--json").stdout;
+  assert.ok(!/[\x7f-\x9f]/.test(json), json);
+  assert.equal(JSON.parse(json).steps[0].message, "exit 1: x\x9by");
+  writeFileSync(join(s.repo, ".potok/bad.yaml"), 'name: bad\n"\\e[31mX": 1\nsteps: [{ id: a, run: echo }]\n');
+  for (const args of [["validate"], ["run"]]) {
+    const r = s.p(...args, ".potok/bad.yaml");
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /unknown field "\\x1b\[31mX"/);
+  }
 });
 
 test("costs under half a cent do not show as $0.00", T, () => {

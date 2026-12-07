@@ -118,6 +118,49 @@ test("a field of a step without output_schema is not checked", T, () => {
   assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    if: steps.a.output.x == 1\n    run: echo\n"), []);
 });
 
+test("only inputs. and steps. are templates; output fields may be camelCase or kebab-case", T, () => {
+  const wf = loadWorkflow(write(`
+name: t
+steps:
+  - id: a
+    run: echo
+    output_schema: { type: object, properties: { prUrl: { type: string }, is-ok: { type: boolean } } }
+  - id: b
+    if: steps.a.output.is-ok == true
+    agent: claude
+    prompt: "{{ name }} {% if x %} {{steps.a.output.prUrl}}"
+`));
+  assert.deepEqual(wf.steps[1]!.if, { ref: "steps.a.output.is-ok", op: "==", value: "true" });
+  const v: Values = { inputs: {}, steps: { a: { status: "ok", output: { prUrl: "http://x", "is-ok": true }, dir: "/d/a" } } };
+  assert.equal(render(wf.steps[1]!.prompt!, v), "{{ name }} {% if x %} http://x");
+  assert.equal(holds(wf.steps[1]!.if!, v), true);
+});
+
+test("an output field or input named status is compared like any value", T, () => {
+  assert.deepEqual(errors(`
+name: s
+inputs:
+  status: { default: open }
+steps:
+  - id: a
+    if: inputs.status == open
+    run: echo
+  - id: b
+    if: steps.a.output.status == closed
+    run: echo
+`), []);
+});
+
+test("inputs named __proto__ and constructor are required like any other", T, () => {
+  const file = write("name: p\ninputs:\n  __proto__: { required: true }\n  constructor: { required: true }\nsteps:\n  - id: a\n    agent: pi\n    prompt: \"{{inputs.__proto__}} {{inputs.constructor}}\"\n");
+  const missing = potok(["run", file, "--dry-run"], { home: tempDir() });
+  assert.equal(missing.status, 2);
+  assert.equal(missing.stderr, "potok: input __proto__ is required: --input __proto__=<value>\npotok: input constructor is required: --input constructor=<value>\n");
+  const given = potok(["run", file, "--dry-run", "--input", "__proto__=x", "--input", "constructor=y"], { home: tempDir() });
+  assert.equal(given.status, 0, given.stderr);
+  assert.match(given.stdout, /\nx y\n$/);
+});
+
 test("prompt_file is read relative to the workflow file", T, () => {
   const file = write("name: p\nsteps:\n  - id: a\n    agent: pi\n    prompt_file: prompts/a.md\n", { "prompts/a.md": "hello {{steps.x.dir}}" });
   try {

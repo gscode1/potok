@@ -1,14 +1,14 @@
 // `potok run`: the steps of one workflow in file order (design.md, Layer 2 and Reliability).
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
 import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
-import { cost, safe } from "./show.ts";
-import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
+import { cost } from "./show.ts";
+import { holds, human, Invalid, loadWorkflow, render, resolveInputs, safe, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
 export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run] [--detach]";
 
@@ -60,7 +60,15 @@ function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile:
   });
 }
 
-const tail = (file: string, bytes: number) => (existsSync(file) ? readFileSync(file, "utf8").slice(-bytes).trim() : "");
+// Only the last bytes: a step's log can be larger than memory, or than a string can hold.
+function tail(file: string, bytes: number): string {
+  if (!existsSync(file)) return "";
+  const fd = openSync(file, "r");
+  const buf = Buffer.alloc(bytes);
+  const n = readSync(fd, buf, { position: Math.max(0, fstatSync(fd).size - bytes) });
+  closeSync(fd);
+  return buf.toString("utf8", 0, n).trim();
+}
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
 
 // A lost run's step may still be running: kill it, if its pid is surely still that process.
@@ -118,7 +126,7 @@ export async function runCommand(args: string[]): Promise<number> {
     if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
   } catch (err) {
-    for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(`potok: ${l}`);
+    for (const l of err instanceof Invalid ? err.errors : [(err as Error).message]) console.error(safe(`potok: ${l}`));
     return 2;
   }
   const wfDir = join(stateRoot(), repo.key, wf.name);
@@ -152,7 +160,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const values: Values = { inputs, steps: {} };
   const counts = { ran: 0, skipped: 0, cost: 0 };
   const failures: string[] = []; // failed with continue_on_error
-  let current: { step: Step; attempt: number; pid?: number } | undefined;
+  let current: { step: Step; attempt: number; dir: string; pid?: number } | undefined; // from its folder to its output
   let ended = false;
   let killing: Promise<void> | undefined;
 
@@ -173,23 +181,24 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     return error ? 1 : 0;
   };
 
-  const skipRest = (from: number, why: string) => {
-    for (const s of wf.steps.slice(from)) emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why });
-  };
+  const skipRest = (from: number, why: string) => wf.steps.slice(from).forEach((s) => emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why }));
 
   // The end events and summary come first: pi-tick sends SIGKILL after its grace.
   let exitCode = 1;
-  const onSignal = (sig: NodeJS.Signals) => {
-    if (ended) return;
-    const message = `stopped by ${sig}`;
+  const abort = (error: "killed" | "internal", message: string) => {
     const c = current;
-    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error: "killed", message, ms: null, tokens: null, cost: null });
-    skipRest(c ? c.step.n : Object.keys(values.steps).length, c ? `after ${c.step.id} was killed` : "the run was killed");
-    exitCode = finish("killed", message, c);
+    if (c) emit({ type: "step_end", step: c.step.id, attempt: c.attempt, status: "failed", error, message, ms: null, tokens: null, cost: null });
+    skipRest(c?.step.n ?? 0, c ? `after ${c.step.id} failed (${error})` : `the run failed (${error})`);
+    exitCode = finish(error, message, c);
     if (c?.pid) killing = killTree(c.pid);
+    if (c && existsSync(c.dir)) writeJson(join(c.dir, "output.json"), null); // the error may be that it could not be created
   };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
+  // SIGHUP too: closing the terminal must not leave the steps running.
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (!ended) abort("killed", `stopped by ${sig}`);
+  };
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const sig of signals) process.on(sig, onSignal);
 
   // The variables every step, verify and agent call sees (design.md, Passing values).
   const stepEnv = (dir: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
@@ -206,7 +215,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const outFile = join(adir, "out.log");
     const outputFile = join(adir, "output.json");
     const end = await spawnStep(["/bin/sh", "-c", step.run!], resolve(repo.root, step.cwd ?? "."), stepEnv(dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, (pid) => {
-      current = { step, attempt, pid };
+      current!.pid = pid;
       emit({ type: "step_start", step: step.id, attempt, pid, pid_start: processStart(pid) });
     });
     const fail = (error: string, message: string): Outcome => ({ status: "failed", error, message, output: null });
@@ -236,7 +245,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
     ];
     const started = (event: string) => (pid: number) => {
-      current = { step, attempt, pid };
+      current!.pid = pid;
       emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent } : {}) });
     };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
@@ -264,6 +273,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     for (const step of wf.steps) {
       if (ended) break;
       const dir = join(runDir, "steps", `${String(step.n).padStart(2, "0")}-${step.id}`);
+      current = { step, attempt: 1, dir };
       mkdirSync(dir, { mode: 0o700 });
       if (step.if && !holds(step.if, values)) {
         writeJson(join(dir, "output.json"), null);
@@ -280,7 +290,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       let o: Outcome | undefined;
       let attempt = 0;
       while (attempt < step.attempts) {
-        attempt++;
+        current.attempt = ++attempt;
         const adir = join(dir, `attempt-${attempt}`);
         mkdirSync(adir, { mode: 0o700 });
         const t = Date.now();
@@ -288,7 +298,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         const verifyTail = o && tail(join(dir, `attempt-${attempt - 1}`, "verify.log"), 4096);
         const retry = o ? `\n\n## Previous attempt failed\n\n${o.error}: ${o.message}\n${verifyTail ? `\nThe last 4 KB of the verify output:\n\n\`\`\`\n${verifyTail}\n\`\`\`\n` : ""}` : "";
         o = step.agent ? await agentAttempt(step, attempt, dir, adir, prompt + retry) : await shellAttempt(step, attempt, dir, adir);
-        current = undefined;
+        current.pid = undefined;
         if (ended) break;
         const ms = Date.now() - t;
         counts.cost += o.cost ?? 0;
@@ -308,16 +318,14 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         exitCode = finish(o.error, o.message, { step, attempt });
       }
     }
+    current = undefined;
     if (!ended) exitCode = finish(null);
   } catch (err) {
-    const message = (err as Error).stack ?? String(err);
-    if (!ended) exitCode = finish("internal", message, current);
-    if (current?.pid) killing = killTree(current.pid);
+    if (!ended) abort("internal", (err as Error).stack ?? String(err));
   } finally {
     // Until the kill is done, so a second signal does not end potok halfway through it.
     await killing;
-    process.off("SIGTERM", onSignal);
-    process.off("SIGINT", onSignal);
+    for (const sig of signals) process.off(sig, onSignal);
   }
   return exitCode;
 }
