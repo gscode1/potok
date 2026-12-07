@@ -151,6 +151,16 @@ steps:
 `), []);
 });
 
+test("inputs named __proto__ and constructor are required like any other", T, () => {
+  const file = write("name: p\ninputs:\n  __proto__: { required: true }\n  constructor: { required: true }\nsteps:\n  - id: a\n    agent: pi\n    prompt: \"{{inputs.__proto__}} {{inputs.constructor}}\"\n");
+  const missing = potok(["run", file, "--dry-run"], { home: tempDir() });
+  assert.equal(missing.status, 2);
+  assert.equal(missing.stderr, "potok: input __proto__ is required: --input __proto__=<value>\npotok: input constructor is required: --input constructor=<value>\n");
+  const given = potok(["run", file, "--dry-run", "--input", "__proto__=x", "--input", "constructor=y"], { home: tempDir() });
+  assert.equal(given.status, 0, given.stderr);
+  assert.match(given.stdout, /\nx y\n$/);
+});
+
 test("prompt_file is read relative to the workflow file", T, () => {
   const file = write("name: p\nsteps:\n  - id: a\n    agent: pi\n    prompt_file: prompts/a.md\n", { "prompts/a.md": "hello {{steps.x.dir}}" });
   try {

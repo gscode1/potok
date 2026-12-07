@@ -86,7 +86,8 @@ export function loadWorkflow(file: string): Workflow {
   const name = typeof doc.name === "string" && NAME.test(doc.name) ? doc.name : "";
   if (!name) errors.push("name is required and must match [a-z0-9_]+");
   if (doc.description !== undefined && typeof doc.description !== "string") errors.push("description must be text");
-  const inputs: Workflow["inputs"] = {};
+  // No prototype: an input named __proto__ or constructor must be an input like any other.
+  const inputs: Workflow["inputs"] = Object.create(null);
   if (doc.inputs !== undefined && !isObject(doc.inputs)) errors.push("inputs must be a mapping");
   for (const [k, v] of Object.entries(isObject(doc.inputs) ? doc.inputs : {})) {
     const at = `input ${k}`;
@@ -238,7 +239,7 @@ export function holds(c: Cond, v: Values): boolean {
 
 // `--input name=value` pairs over the defaults; unknown and missing names are errors.
 export function resolveInputs(wf: Workflow, pairs: string[]): Record<string, string> {
-  const given: Record<string, string> = {};
+  const given: Record<string, string> = Object.create(null);
   const errors: string[] = [];
   for (const p of pairs) {
     const [k, v] = [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)];
