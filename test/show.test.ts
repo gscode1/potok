@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { agents, events } from "../src/agents.ts";
+import { cost } from "../src/show.ts";
 import { cli, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
@@ -37,12 +38,12 @@ test("list, log and show a failed run", T, () => {
   assert.equal(s.p("run", ".potok/demo.yaml").status, 1);
   const log = s.p("log");
   const id = log.stdout.split(" ")[0]!;
-  assert.match(log.stdout, new RegExp(`^${id} {2}demo {2}failed {2}\\d+s {2}\\$0\\.00 {2}at b \\(verify_failed\\)\\n$`));
+  assert.match(log.stdout, new RegExp(`^${id} {2}demo {2}failed {2}\\d+s {2}<\\$0\\.01 {2}at b \\(verify_failed\\)\\n$`));
   assert.match(s.p("list").stdout, new RegExp(`demo {2}\\.potok/demo\\.yaml {2}failed ${id} {2}Says`));
   const show = s.p("show", id);
   assert.equal(show.status, 0);
   assert.match(show.stdout, /^potok: demo failed at b \(verify_failed\) after \d+s: verify exit 1: 2 tests still fail · run /);
-  assert.match(show.stdout, /\n {2}a {16}ok {7}\d+s\n {2}b {16}failed {3}\d+s · 37974 tokens · \$0\.00 · verify_failed\n/);
+  assert.match(show.stdout, /\n {2}a {16}ok {7}\d+s\n {2}b {16}failed {3}\d+s · 37974 tokens · <\$0\.01 · verify_failed\n/);
   assert.match(show.stdout, /\nb: verify_failed: verify exit 1: 2 tests still fail\n→ Bash echo hi\ndone\n--- verify\n2 tests still fail\n\nfiles: /);
   assert.equal(s.p("show", id, "--step", "a").stdout, "--- attempt-1\nhello\n");
   const j = JSON.parse(s.p("show", id, "--json").stdout) as { status: string; failed_step: string; steps: { step: string; status: string; agent?: string }[] };
@@ -100,4 +101,8 @@ test("show escapes control characters from agents and repos", T, () => {
   assert.ok(!show.includes("\x1b"), show);
   assert.match(show, /exit 1: red \\x1b\[31mX/);
   assert.ok(JSON.parse(s.p("show", id, "--json").stdout).steps[0].message.includes("\x1b"));
+});
+
+test("costs under half a cent do not show as $0.00", T, () => {
+  assert.deepEqual([0, 0.001, 0.0049, 0.005, 0.42].map(cost), ["", "<$0.01", "<$0.01", "$0.01", "$0.42"]);
 });

@@ -51,8 +51,8 @@ export function readRun(dir: string) {
 // characters other than newline and tab would reach the terminal as escape sequences.
 export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 const say = (text: string) => console.log(safe(text));
-
-const cost = (c: number) => (c ? `$${c.toFixed(2)}` : "");
+// Under half a cent rounds to $0.00, which reads as free.
+export const cost = (c: number) => (!c ? "" : c < 0.005 ? "<$0.01" : `$${c.toFixed(2)}`);
 
 function findRun(id: string): string | undefined {
   if (!RUN_ID.test(id)) return undefined;

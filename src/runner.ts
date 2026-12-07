@@ -7,7 +7,7 @@ import { runId, writeJson } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { keepAwake, killTree } from "./proc.ts";
 import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, stateRoot, takeLock, type Event } from "./state.ts";
-import { safe } from "./show.ts";
+import { cost, safe } from "./show.ts";
 import { holds, human, Invalid, loadWorkflow, render, resolveInputs, type Done, type Step, type Values, type Workflow } from "./workflow.ts";
 
 export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-run] [--detach]";
@@ -167,7 +167,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const where = at ? ` at ${at.step.id} (${error})${at.step.attempts > 1 ? ` attempt ${at.attempt}/${at.step.attempts}` : ""}` : ` (${error})`;
     const summary = error
       ? `potok: ${wf.name} failed${where} after ${human(ms)}: ${safe(message.split("\n")[0]!.slice(0, 300))} · run ${id}`
-      : `potok: ${wf.name} ${status} in ${human(ms)} · ${counts.ran} ran, ${counts.skipped} skipped${failures.length ? `, failed: ${failures.join(", ")}` : ""}${counts.cost ? ` · $${counts.cost.toFixed(2)}` : ""} · run ${id}`;
+      : `potok: ${wf.name} ${status} in ${human(ms)} · ${counts.ran} ran, ${counts.skipped} skipped${failures.length ? `, failed: ${failures.join(", ")}` : ""}${counts.cost ? ` · ${cost(counts.cost)}` : ""} · run ${id}`;
     emit({ type: "run_end", status, error, summary });
     console.log(summary);
     return error ? 1 : 0;

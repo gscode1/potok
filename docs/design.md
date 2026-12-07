@@ -245,7 +245,7 @@ Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_ti
 
 ### Summary line
 
-`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary.
+`potok run` prints only progress lines (the run id first, then one line per attempt or skipped step) and, last, one summary line, then exits through `process.exitCode` so the line is not cut off on a pipe. Step output never reaches `potok`'s stdout, so the summary stays last. pi-tick stores it as the run summary. Costs under half a cent show as `<$0.01`, here and in `log` and `show`.
 
 ```
 potok: fix_tests ok in 4m12s · 1 ran, 2 skipped · $0.42 · run 20261207-030000-ab12
