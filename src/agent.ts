@@ -10,9 +10,9 @@ import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
-  "usage: potok agent --agent claude|pi --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--dir <folder>]";
+  "usage: potok agent --agent claude|pi --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]";
 
-type ErrorKind = "agent_error" | "schema_invalid" | "timeout" | "killed" | "spawn_error" | "internal";
+type ErrorKind = "agent_error" | "schema_invalid" | "timeout" | "idle_timeout" | "killed" | "spawn_error" | "internal";
 
 interface Options {
   agent: AgentName;
@@ -23,6 +23,8 @@ interface Options {
   permission: Tools;
   timeout: string;
   timeoutMs: number;
+  idleTimeout: string;
+  idleMs: number; // 0: off
   dir: string;
 }
 
@@ -31,12 +33,14 @@ interface Ending {
   signal: NodeJS.Signals | null;
   spawnError?: string;
   timedOut: boolean;
+  idle: boolean;
   killed: boolean;
 }
 
 const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 
-export function duration(s: string): number {
+export function duration(s: string, zero = false): number {
+  if (zero && s === "0") return 0;
   const m = /^(\d+)(ms|s|m|h)$/.exec(s);
   if (!m || Number(m[1]) === 0) throw new Error(`bad duration: ${s} (use e.g. 90s, 30m, 2h)`);
   return Number(m[1]) * UNITS[m[2]!]!;
@@ -60,6 +64,7 @@ function parseOptions(args: string[]): Options {
       cwd: { type: "string" },
       permission: { type: "string", default: "edit" },
       timeout: { type: "string", default: "30m" },
+      "idle-timeout": { type: "string", default: "0" },
       dir: { type: "string" },
     },
   });
@@ -77,6 +82,8 @@ function parseOptions(args: string[]): Options {
     permission: v.permission,
     timeout: v.timeout,
     timeoutMs: duration(v.timeout),
+    idleTimeout: v["idle-timeout"],
+    idleMs: duration(v["idle-timeout"], true),
     dir: resolve(v.dir ?? join(homedir(), ".local", "state", "potok", "agent", runId())),
   };
 }
@@ -111,8 +118,8 @@ interface Signals {
 
 // Runs the agent in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], input: string, cwd: string, out: number, deadline: number, signals: Signals): Promise<Ending> {
-  const end: Ending = { code: null, signal: null, timedOut: false, killed: false };
+function run(argv: string[], input: string, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
+  const end: Ending = { code: null, signal: null, timedOut: false, idle: false, killed: false };
   let child: ChildProcess;
   try {
     child = spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["pipe", out, out], env: agentEnv() });
@@ -126,10 +133,17 @@ function run(argv: string[], input: string, cwd: string, out: number, deadline: 
     let exited = false;
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= child.pid ? killTree(child.pid) : Promise.resolve());
+    // Idle means `out` stopped growing, counted from this call's start.
+    let size = fstatSync(out).size;
+    let grewAt = Date.now();
     // Checked against the wall clock, so laptop sleep can't stretch the deadline.
     const timer = setInterval(() => {
-      if (exited || stopping || Date.now() < deadline) return;
-      end.timedOut = true;
+      if (exited || stopping) return;
+      const now = fstatSync(out).size;
+      if (now !== size) [size, grewAt] = [now, Date.now()];
+      if (Date.now() >= deadline) end.timedOut = true;
+      else if (idleMs && Date.now() - grewAt >= idleMs) end.idle = true;
+      else return;
       void stop();
     }, 250);
     signals.stop = () => {
@@ -164,6 +178,7 @@ function decide(o: Options, end: Ending, parsed: Parsed, out: string): [ErrorKin
   if (parsed.completed && !parsed.error) return [null, ""];
   if (end.killed) return ["killed", KILLED];
   if (end.timedOut) return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`];
+  if (end.idle) return ["idle_timeout", `no output for ${o.idleTimeout}; the agent's process tree was killed`];
   if (parsed.error) return ["agent_error", parsed.error];
   const how = end.signal ? `signal ${end.signal}` : `exit ${end.code}`;
   return ["agent_error", `${o.agent} ended without a final event (${how})${plainTail(out)}`];
@@ -207,7 +222,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const call = async (resume: boolean, tools: Tools, input: string) => {
       const from = fstatSync(out).size;
       const argv = adapter.argv({ sessionId, resume, tools, model: o.model, schema: o.schema?.text });
-      const end = await run(argv, input, o.cwd, out, deadline, signals);
+      const end = await run(argv, input, o.cwd, out, deadline, o.idleMs, signals);
       const text = readFileSync(outFile).subarray(from).toString("utf8");
       let parsed: Parsed;
       try {
@@ -234,7 +249,7 @@ export async function agentCommand(args: string[]): Promise<number> {
         const again = check(o.schema, last.parsed);
         const [e2, m2] = last.decided;
         reask = { ok: false };
-        if (e2 === "killed" || e2 === "timeout") [error, message] = [e2, m2];
+        if (e2 === "killed" || e2 === "timeout" || e2 === "idle_timeout") [error, message] = [e2, m2];
         else if (last.parsed.newSession) [error, message] = ["schema_invalid", "the re-ask found no session to resume"];
         else if (e2) [error, message] = ["schema_invalid", `the re-ask failed: ${m2}`];
         else if (!again.ok) [error, message] = ["schema_invalid", again.errors.join("; ")];

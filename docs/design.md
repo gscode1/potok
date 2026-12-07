@@ -70,7 +70,7 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 ### Processes
 
 - The agent runs in its own process group. On macOS, `caffeinate -i -w <pid>` keeps the laptop awake while `potok` runs.
-- Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick) fires when `out.jsonl` stops growing; agents are silent during long tool calls such as a test suite, so set it only when needed.
+- Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick; `0` is off) fires with `idle_timeout` when `out.jsonl` stops growing, counted per call, so a re-ask starts its own; agents are silent during long tool calls such as a test suite, so set it only when needed.
 - On timeout or a signal, `killTree` from pi-projects `src/proc.ts` sends SIGTERM to every process group under the agent, then SIGKILL after 2 s. Agents run Bash tools in their own groups, so a single group kill would miss them.
 
 ### Permissions
@@ -328,7 +328,7 @@ Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built f
 ### Next steps
 
 - [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
-- [ ] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
+- [x] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
 - [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
 - [ ] SKILL.md, with the review's example workflows as test cases
 - [ ] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary

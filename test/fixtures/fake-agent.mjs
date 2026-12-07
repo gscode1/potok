@@ -15,8 +15,14 @@ const suffix = n > 1 ? `.${n}` : "";
 const stream = env.FAKE_STREAMS ? env.FAKE_STREAMS.split(",")[n - 1] : env.FAKE_STREAM;
 if (env.FAKE_ARGV) writeFileSync(env.FAKE_ARGV + suffix, JSON.stringify(process.argv.slice(2)));
 if (env.FAKE_STDIN) writeFileSync(env.FAKE_STDIN + suffix, readFileSync(0));
-if (stream) process.stdout.write(readFileSync(stream, "utf8"));
 if (env.FAKE_TEXT) process.stderr.write(`${env.FAKE_TEXT}\n`);
+// FAKE_DRIP: print that many lines, the first at once, then one every 200 ms, before the stream.
+const drip = Number(env.FAKE_DRIP ?? 0);
+for (let i = 0; i < drip; i++) {
+  if (i) await new Promise((r) => setTimeout(r, 200));
+  process.stdout.write(`{"type":"drip","i":${i}}\n`);
+}
+if (stream) process.stdout.write(readFileSync(stream, "utf8"));
 if (env.FAKE_IGNORE_TERM) process.on("SIGTERM", () => {});
 // FAKE_HANG lists the calls that hang, e.g. "1" or "2".
 if (env.FAKE_HANG?.split(",").includes(String(n))) {
