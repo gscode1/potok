@@ -170,7 +170,7 @@ Every way a run can end leaves a record and a summary line, and no run is silent
 
 | Situation | What potok does |
 | --- | --- |
-| Runner killed (pi-tick timeout or `pi-tick kill`, Ctrl+C, an agent stopping it) | On SIGTERM or SIGINT it first writes the run end event and the summary line, then kills all step trees with a 2 s grace. pi-tick sends SIGKILL after `--kill-grace-ms` (default 5 s), so potok jobs set it to 15000 |
+| Runner killed (pi-tick timeout or `pi-tick kill`, Ctrl+C, an agent stopping it) | On SIGTERM or SIGINT it first writes the run end event and the summary line, then kills all step trees with a 2 s grace. pi-tick sends SIGKILL after a grace: the job's `--kill-grace-ms` on its own timeouts, `pi-tick kill --grace-ms` on a kill, each 5 s by default. potok jobs set `--kill-grace-ms 15000` and are killed with `pi-tick kill <id> --grace-ms 15000` |
 | Runner dies without warning (crash, OOM, SIGKILL) | The run start event holds the runner's pid and start time, and each agent's step start event holds the agent's. `potok show` and `potok log` mark a run as `lost` when its runner is gone and it has no end event. The next run of that workflow, on taking over the stale lock, kills the lost run's surviving agents (checked with `isSameProcess`) |
 | Unexpected error in potok itself | Caught at the top: error kind `internal`; an agent missing from `PATH` is `spawn_error` |
 | Same workflow started twice | A `lock` file per workflow, created exclusively, holding pid and start time. The second run exits 75 with `busy` in its summary. Taking over a stale lock goes through an exclusive `lock.taking` file, as pi-projects' coordinator does, so two starters cannot both take it |
@@ -280,7 +280,7 @@ The SKILL also carries the example workflows and the YAML trap (`run: |`).
 ### From pi-tick
 
 ```
-pi-tick add nightly-fix --agent command --prompt "potok run .potok/fix_tests.yaml" \
+pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_tests.yaml" \
   --cwd ~/code/myapp --isolate worktree --base main --kind daily --time 03:00 \
   --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
 ```
@@ -288,7 +288,8 @@ pi-tick add nightly-fix --agent command --prompt "potok run .potok/fix_tests.yam
 - pi-tick does the schedule, `--when` guard, worktree and `--on-complete`, and keeps `potok`'s last line as the run summary and its exit code as success.
 - pi-tick never retries a command job once it has started, so `potok` owns attempts.
 - The workflow file must be committed on `--base`, because the worktree is a fresh checkout.
-- `--timeout-ms` must be above the worst case from `potok validate` (131m for the example, so 150m here), and `--kill-grace-ms` 15000 leaves `potok` time to write its end event.
+- `--timeout-ms` must be above the worst case from `potok validate` (131m for the example, so 150m here), and `--kill-grace-ms` 15000 leaves `potok` time to write its end event when pi-tick's timeout fires. `pi-tick kill` ignores that setting and uses its own `--grace-ms` (default 5000), so pass `--grace-ms 15000` there too.
+- pi-tick runs the prompt with `/bin/sh -c` and signals only that process group, so the prompt is one command started with `exec`: `potok` then is the signalled process instead of a child of the shell.
 
 ### Later
 
@@ -325,7 +326,7 @@ Size: about 1,500 lines, tests not counted. About 600 are `potok agent`, built f
 
 ### Next steps
 
-- [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job with the ntfy `--on-complete`; let it fail once and `pi-tick kill` it once mid-run
+- [ ] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
 - [ ] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
 - [ ] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
 - [ ] SKILL.md, with the review's example workflows as test cases
