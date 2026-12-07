@@ -232,7 +232,7 @@ Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
 | Type | Fields |
 | --- | --- |
 | `run_start` | `workflow`, `file`, `inputs`, `repo`, `cwd`, `head`, `pid`, `pid_start`, `potok_version` |
-| `step_start` | `step`, `attempt`, `pid`, `pid_start` |
+| `step_start` | `step`, `attempt`, `pid`, `pid_start`, and `agent` for agent steps |
 | `verify_start` | `step`, `attempt`, `pid`, `pid_start` |
 | `verify` | `step`, `attempt`, `exit`, `ms` |
 | `reask` | `step`, `attempt`, `ok` |
@@ -258,13 +258,13 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 | `potok list` | Workflows in `.potok/` with their description and last run status | 0 |
 | `potok validate <file>` | Errors, warnings, and the worst-case duration (timeouts × attempts, verify included) | 0 valid, 2 invalid |
 | `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps and rendered prompts, with values of earlier steps shown as `<steps.x.output>`, and touches no state; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
-| `potok log [name] [--failed]` | Run history, newest first: run id, status, duration, cost, failed step. Same shape as `pi-tick log` | 0 |
-| `potok show <run-id> [--step <id>] [--json]` | Run status (including `running` and `lost`), step table with attempts, duration, tokens and cost, then the failed step's error and output tail; `--step` renders that step's transcript as text | 0 |
+| `potok log [name]` | Run history of this repo, newest first: run id, workflow, status, duration, cost, failed step. Failed runs: `potok log \| grep failed` | 0 |
+| `potok show <run-id> [--step <id>] [--json]` | Run status (including `running` and `lost`), step table with attempts, duration, tokens and cost, then the failed step's error and output tail; `--step` renders that step's transcript as text, attempt by attempt; `--json` gives the run status, steps and run folder | 0, 2 for an unknown run id |
 | `potok agent ...` | One agent call (Layer 1) | 0, 1, 2 |
 
 `--detach` exists for agents: their shell tools usually time out after a few minutes (Claude Code's Bash after at most 10), so an agent starts longer runs detached and checks `potok show <run-id> --json`.
 
-The transcript renderer is written for plain text (about 100 lines). pi-projects' `src/view.ts` cannot be copied, because it depends on pi-tui.
+The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each adapter's table entry, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show` and the summary line print control characters other than newline and tab as `\xNN`; `--json` is escaped by JSON itself.
 
 From the phone: a sample `--on-complete` script ships with `potok` and sends the summary line with `ntfy-send`. For details, run `potok show` in a Rex pane.
 

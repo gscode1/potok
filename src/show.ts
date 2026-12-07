@@ -1,0 +1,138 @@
+// `potok list`, `log` and `show`: everything read back from run folders (design.md, Observability).
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { agents, events, type AgentName } from "./agents.ts";
+import { findRepo, isSameProcess, readEvents, stateRoot } from "./state.ts";
+import { human, loadWorkflow } from "./workflow.ts";
+
+interface StepView {
+  step: string;
+  status: string;
+  attempts: number;
+  error: string | null;
+  message: string;
+  ms: number;
+  tokens: { input: number; output: number };
+  cost: number;
+  agent?: string;
+}
+
+const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
+const ls = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
+const runsOf = (wfDir: string) => ls(wfDir).filter((f) => RUN_ID.test(f)).sort().reverse();
+
+// Status comes from events alone: no run_end and a dead runner is a lost run.
+export function readRun(dir: string) {
+  const ev = readEvents(join(dir, "events.jsonl"));
+  const start = ev.find((e) => e.type === "run_start") ?? { type: "run_start" };
+  const end = ev.find((e) => e.type === "run_end");
+  const steps = new Map<string, StepView>();
+  for (const e of ev) {
+    if (e.type !== "step_start" && e.type !== "step_end") continue;
+    const s = steps.get(String(e.step)) ?? { step: String(e.step), status: "", attempts: 0, error: null, message: "", ms: 0, tokens: { input: 0, output: 0 }, cost: 0 };
+    const t = e.tokens as StepView["tokens"] | null;
+    Object.assign(s, e.type === "step_start" ? { status: "running", agent: e.agent } : { status: e.status, error: e.error ?? null, message: e.message ?? "" }, {
+      attempts: Math.max(s.attempts, Number(e.attempt ?? 0)), ms: s.ms + Number(e.ms ?? 0), cost: s.cost + Number(e.cost ?? 0),
+      tokens: { input: s.tokens.input + (t?.input ?? 0), output: s.tokens.output + (t?.output ?? 0) },
+    });
+    steps.set(s.step, s);
+  }
+  const failed = [...steps.values()].filter((s) => s.status === "failed").at(-1);
+  const status = end ? String(end.status) : isSameProcess(Number(start.pid), start.pid_start as string | null) ? "running" : "lost";
+  return {
+    run_id: dir.split("/").at(-1)!, workflow: String(start.workflow ?? ""), status, started: start.t ?? null,
+    ms: (end ? Date.parse(String(end.t)) : Date.now()) - Date.parse(String(start.t)), cost: [...steps.values()].reduce((a, s) => a + s.cost, 0),
+    summary: end ? String(end.summary) : null, failed_step: failed?.step ?? null, error: end?.error ?? failed?.error ?? null, dir, steps: [...steps.values()],
+  };
+}
+
+// Transcripts, messages and outputs come from agents and untrusted repos: control
+// characters other than newline and tab would reach the terminal as escape sequences.
+export const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+const say = (text: string) => console.log(safe(text));
+
+const cost = (c: number) => (c ? `$${c.toFixed(2)}` : "");
+
+function findRun(id: string): string | undefined {
+  if (!RUN_ID.test(id)) return undefined;
+  for (const key of ls(stateRoot())) for (const wf of ls(join(stateRoot(), key))) if (existsSync(join(stateRoot(), key, wf, id))) return join(stateRoot(), key, wf, id);
+  return undefined;
+}
+
+// The readable lines of one attempt: the agent's text and tool calls, or the shell output.
+function transcript(adir: string, agent?: string): string[] {
+  const out = (f: string) => (existsSync(join(adir, f)) ? readFileSync(join(adir, f), "utf8").trimEnd().split("\n") : []);
+  const lines = agent && Object.hasOwn(agents, agent)
+    ? events(out("out.jsonl").join("\n")).flatMap((e) => agents[agent as AgentName].render(e))
+    : out("out.log");
+  const verify = out("verify.log");
+  return verify.length ? [...lines, "--- verify", ...verify] : lines;
+}
+
+const usageOf = { list: "usage: potok list", log: "usage: potok log [name]", show: "usage: potok show <run-id> [--step <id>] [--json]" };
+
+export function showCommand(cmd: "list" | "log" | "show", args: string[]): number {
+  try {
+    const a = parseArgs({ args, allowPositionals: true, options: { step: { type: "string" }, json: { type: "boolean" } } });
+    const max = { list: 0, log: 1, show: 1 }[cmd];
+    if (a.positionals.length > max || (cmd === "show" ? !a.positionals.length : a.values.step || a.values.json)) throw new Error(usageOf[cmd]);
+    if (cmd === "show") return show(a.positionals[0]!, a.values.step, a.values.json === true);
+    const repo = findRepo(process.cwd());
+    const repoDir = join(stateRoot(), repo.key);
+    if (cmd === "log") {
+      const runs = (a.positionals.length ? a.positionals : ls(repoDir)).flatMap((wf) => runsOf(join(repoDir, wf)).map((id) => join(repoDir, wf, id)));
+      for (const dir of runs.sort((x, y) => (x.split("/").at(-1)! < y.split("/").at(-1)! ? 1 : -1))) {
+        const r = readRun(dir);
+        say([r.run_id, r.workflow, r.status, human(r.ms), cost(r.cost), r.failed_step ? `at ${r.failed_step} (${r.error})` : ""].join("  ").trimEnd());
+      }
+      return 0;
+    }
+    for (const f of ls(join(repo.root, ".potok")).filter((f) => f.endsWith(".yaml")).sort()) {
+      try {
+        const wf = loadWorkflow(join(repo.root, ".potok", f));
+        const last = runsOf(join(repoDir, wf.name))[0];
+        say(`${wf.name}  .potok/${f}  ${last ? `${readRun(join(repoDir, wf.name, last)).status} ${last}` : "never run"}  ${wf.description}`.trimEnd());
+      } catch (err) {
+        say(`.potok/${f}  invalid: ${(err as Error).message.split("\n")[0]}`);
+      }
+    }
+    return 0;
+  } catch (err) {
+    console.error(safe(`potok: ${(err as Error).message}`));
+    return 2;
+  }
+}
+
+function show(id: string, step: string | undefined, json: boolean): number {
+  const dir = findRun(id);
+  if (!dir) throw new Error(`no run ${id} in ${stateRoot()}`);
+  const r = readRun(dir);
+  const stepDir = (s: string) => ls(join(dir, "steps")).find((f) => f.replace(/^\d+-/, "") === s);
+  const attempts = (sd: string) => ls(join(dir, "steps", sd)).filter((f) => f.startsWith("attempt-")).sort((x, y) => Number(x.slice(8)) - Number(y.slice(8)));
+  if (step) {
+    const sd = stepDir(step);
+    if (!sd) throw new Error(`run ${id} has no step ${step}`);
+    const agent = r.steps.find((s) => s.step === step)?.agent;
+    for (const at of attempts(sd)) say([`--- ${at}`, ...transcript(join(dir, "steps", sd, at), agent)].join("\n"));
+    return 0;
+  }
+  if (json) {
+    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    return 0;
+  }
+  say(r.summary ?? `potok: ${r.workflow} ${r.status} · run ${r.run_id} · ${human(r.ms)}${r.cost ? ` · ${cost(r.cost)}` : ""}`);
+  for (const s of r.steps) {
+    const tokens = s.tokens.input + s.tokens.output;
+    say(`  ${s.step.padEnd(16)} ${s.status.padEnd(8)} ${s.attempts > 1 ? `${s.attempts} attempts ` : ""}${s.status === "skipped" ? "" : human(s.ms)}${tokens ? ` · ${tokens} tokens` : ""}${s.cost ? ` · ${cost(s.cost)}` : ""}${s.error ? ` · ${s.error}` : ""}`.trimEnd());
+  }
+  const failed = r.steps.find((s) => s.step === r.failed_step);
+  const sd = failed && stepDir(failed.step);
+  if (failed && sd) {
+    say(`\n${failed.step}: ${failed.error}: ${failed.message}`);
+    const last = attempts(sd).at(-1);
+    if (last) say(transcript(join(dir, "steps", sd, last), failed.agent).slice(-20).join("\n"));
+  }
+  say(`\nfiles: ${dir}`);
+  return 0;
+}
