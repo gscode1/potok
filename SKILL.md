@@ -134,7 +134,7 @@ potok run .potok/fix_tests.yaml --detach          # prints: potok: fix_tests sta
 potok show <run-id> --json                        # repeat, a minute apart, until status is not running
 ```
 
-`--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step whose status is `lost`). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
+`--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `inputs`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step whose status is `lost`). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
 
 A headless agent needs permission to run `potok` and to wait between checks, for claude: `--allowedTools "Bash(potok:*)" "Bash(sleep:*)"`.
 
