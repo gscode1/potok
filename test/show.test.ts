@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { agents, events } from "../src/agents.ts";
 import { cost } from "../src/show.ts";
+import { processStart } from "../src/state.ts";
 import { cli, fixture, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
 const T = { timeout: 30_000 };
@@ -83,14 +84,17 @@ test("stray files in the state folders are ignored", T, () => {
   assert.equal(s.p("show", id).status, 0);
 });
 
+// A run folder from events alone.
+function writeRun(home: string, id: string, ...ev: object[]): void {
+  const dir = join(home, ".local/state/potok/x-000000/w", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), ev.map((e) => `${JSON.stringify(e)}\n`).join(""));
+}
+
 test("a lost run ends at its last event, its unfinished step shows lost; no run_start is no NaN", T, () => {
   const home = tempDir("potok-home-");
-  const wf = join(home, ".local/state/potok/x-000000/w");
   const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-  const write = (id: string, ...ev: object[]) => {
-    mkdirSync(join(wf, id), { recursive: true });
-    writeFileSync(join(wf, id, "events.jsonl"), ev.map((e) => `${JSON.stringify(e)}\n`).join(""));
-  };
+  const write = (id: string, ...ev: object[]) => writeRun(home, id, ...ev);
   write("20260101-000000-0001", { type: "run_start", t: "2026-01-01T00:00:00Z", workflow: "w", pid: dead, pid_start: null },
     { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
   write("20260101-000000-0002", { type: "step_start", t: "2026-01-01T00:00:05Z", step: "a", attempt: 1 });
@@ -99,6 +103,24 @@ test("a lost run ends at its last event, its unfinished step shows lost; no run_
   const bare = potok(["show", "20260101-000000-0002"], { home });
   assert.equal(bare.status, 0, bare.stderr);
   assert.ok(!bare.stdout.includes("NaN"), bare.stdout);
+});
+
+test("several steps running, then lost; the failed step is the one run_end names", T, () => {
+  const home = tempDir("potok-home-");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  const json = (id: string) => JSON.parse(potok(["show", id, "--json"], { home }).stdout) as { status: string; failed_step: string; steps: { status: string }[] };
+  const two = [{ type: "step_start", step: "a", attempt: 1 }, { type: "step_start", step: "b", attempt: 1 }];
+  writeRun(home, "20260101-000000-0001", { type: "run_start", workflow: "w", pid: process.pid, pid_start: processStart(process.pid) }, ...two);
+  writeRun(home, "20260101-000000-0002", { type: "run_start", workflow: "w", pid: dead, pid_start: null }, ...two);
+  const r1 = json("20260101-000000-0001");
+  const r2 = json("20260101-000000-0002");
+  assert.deepEqual([r1.status, r1.steps.map((x) => x.status)], ["running", ["running", "running"]]);
+  assert.deepEqual([r2.status, r2.steps.map((x) => x.status)], ["lost", ["lost", "lost"]]);
+  const failedTwo = [{ type: "step_end", step: "a", attempt: 1, status: "failed", error: "exit_code" }, { type: "step_end", step: "b", attempt: 1, status: "failed", error: "killed" }];
+  writeRun(home, "20260101-000000-0003", { type: "run_start" }, ...failedTwo, { type: "run_end", status: "failed", error: "exit_code", step: "a", summary: "s" });
+  writeRun(home, "20260101-000000-0004", { type: "run_start" }, ...failedTwo, { type: "run_end", status: "failed", error: "killed", summary: "s" });
+  assert.equal(json("20260101-000000-0003").failed_step, "a");
+  assert.equal(json("20260101-000000-0004").failed_step, "b"); // runs before run_end had a step: the last failed
 });
 
 test("show lists the run's inputs", T, () => {

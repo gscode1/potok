@@ -29,6 +29,8 @@ export interface Step {
   timeoutMs: number;
   idleTimeout?: string;
   continueOnError: boolean;
+  dependsOn?: string[]; // as written; absent means every step above
+  ancestors: Set<string>; // the steps it waits for, directly or through another
 }
 
 export interface Workflow {
@@ -53,11 +55,12 @@ export interface Values {
 
 const NAME = /^[a-z0-9_]+$/;
 const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
-const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error"];
+const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error", "depends_on"];
 const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
 // Only `{{ inputs.… }}` and `{{ steps.… }}` are templates: Go's `{{ .Foo }}` or Jinja's `{{ x }}` stay as written.
 const TEMPLATE = /\{\{\s*((?:inputs|steps)\.[\w.-]+)\s*\}\}/g;
 const COND = /^\s*([\w.-]+)\s*(==|!=)\s*(.*?)\s*$/;
+export const PARALLEL = 4; // steps running at once
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -101,6 +104,9 @@ export function loadWorkflow(file: string): Workflow {
     const step = loadStep(raw, i + 1, dirname(file), errors);
     if (!step) continue;
     if (steps.some((s) => s.id === step.id)) errors.push(`step ${step.id}: id is used twice`);
+    for (const d of step.dependsOn ?? []) if (!steps.some((s) => s.id === d)) errors.push(`step ${step.id}: depends_on: no step ${d} above this one`);
+    const deps = step.dependsOn ? steps.filter((s) => step.dependsOn!.includes(s.id)) : steps;
+    step.ancestors = new Set(deps.flatMap((s) => [s.id, ...s.ancestors]));
     checkRefs(step, inputs, steps, errors);
     steps.push(step);
   }
@@ -117,10 +123,10 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
   const at = `step ${id || n}`;
   const err = (m: string) => errors.push(`${at}: ${m}`);
   if (!id) err("id is required and must match [a-z0-9_]+");
-  for (const k of Object.keys(raw)) {
-    if (k === "depends_on") err("depends_on (parallel steps) comes in v1.1; steps run in file order");
-    else if (!STEP_KEYS.includes(k)) err(`unknown field "${k}"`);
-  }
+  for (const k of Object.keys(raw)) if (!STEP_KEYS.includes(k)) err(`unknown field "${k}"`);
+  const deps = raw.depends_on;
+  const isIds = Array.isArray(deps) && deps.every((d) => typeof d === "string");
+  if (deps !== undefined && !isIds) err("depends_on must be a list of step ids");
   const text = (k: string): string | undefined => {
     const v = raw[k];
     if (v === undefined) return undefined;
@@ -180,10 +186,12 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
     n, id, run: text("run"), agent: agent as AgentName | undefined, prompt, model: text("model"), cwd: text("cwd"),
     permission: permission as Tools, schema: isObject(schema) ? schema : undefined, verify: text("verify"),
     attempts: attempts as number, if: cond, timeout, timeoutMs, idleTimeout, continueOnError: raw.continue_on_error === true,
+    dependsOn: isIds ? deps : undefined, ancestors: new Set(),
   };
 }
 
-// References may only point at inputs and at steps above (design.md, Passing values).
+// References may only point at inputs and at steps this one waits for: any other step
+// may or may not have ended by then (design.md, Passing values).
 function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors: string[]): void {
   const check = (ref: string, where: string, parts: string[]) => {
     const at = `step ${step.id}: ${where} ${ref}`;
@@ -197,6 +205,8 @@ function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors
       errors.push(`${at}: use inputs.<name> or steps.<id>.{${parts.join(",")}}`);
     } else if (!target) {
       errors.push(`${at}: no step ${id} above this one`);
+    } else if (!step.ancestors.has(target.id)) {
+      errors.push(`${at}: step ${id} is not a dependency of this one; add it to depends_on`);
     } else if (field && target.schema && !Object.hasOwn(isObject(target.schema.properties) ? target.schema.properties : {}, field)) {
       errors.push(`${at}: step ${id}'s output_schema has no property ${field}`);
     }
@@ -253,15 +263,26 @@ export function resolveInputs(wf: Workflow, pairs: string[]): Record<string, str
   return given;
 }
 
-// Every attempt runs to its timeout, and verify gets the same timeout again.
+// Every attempt runs to its timeout, and verify gets the same timeout again. With 4 slots,
+// greedy scheduling ends within the longest chain plus a quarter of the rest (Graham's bound);
+// serial files get the plain sum.
 export function worstCaseMs(wf: Workflow): number {
-  return wf.steps.reduce((sum, s) => sum + s.timeoutMs * s.attempts * (s.verify ? 2 : 1), 0);
+  const cost = (s: Step) => s.timeoutMs * s.attempts * (s.verify ? 2 : 1);
+  const end = new Map<string, number>();
+  for (const s of wf.steps) end.set(s.id, Math.max(0, ...[...s.ancestors].map((a) => end.get(a) ?? 0)) + cost(s));
+  const longest = Math.max(...end.values());
+  return longest + (wf.steps.reduce((sum, s) => sum + cost(s), 0) - longest) / PARALLEL;
 }
 
 export function warnings(wf: Workflow): string[] {
-  return wf.steps
+  const out = wf.steps
     .filter((s) => s.agent && s.permission === "edit" && s.attempts > 1 && !s.verify)
     .map((s) => `step ${s.id}: attempts > 1 on an editing agent step without verify repeats edits unchecked`);
+  const edits = wf.steps.filter((s) => !s.agent || s.permission === "edit");
+  for (const [i, a] of edits.entries()) {
+    for (const b of edits.slice(i + 1)) if (!b.ancestors.has(a.id)) out.push(`steps ${a.id} and ${b.id} run side by side in one checkout and both can edit it`);
+  }
+  return out;
 }
 
 // Text from agents and untrusted repos: control characters other than newline and tab would reach the terminal as escapes.

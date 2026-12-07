@@ -40,6 +40,14 @@ test("a dry run of an example with a required input refuses to run without it", 
   assert.match(r.stderr, /input pr is required: --input pr=<value>/);
 });
 
+test("pr_review's reviews run side by side after diff", T, () => {
+  const r = potok(["run", join(dir, "pr_review.yaml"), "--input", "pr=1", "--dry-run"], { home: tempDir(), cwd: tempDir() });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\n--- 2\. review_security \(agent pi, read\) · after diff · timeout 20m\n/);
+  assert.match(r.stdout, /\n--- 3\. review_correctness \(agent claude, read\) · after diff · timeout 20m\n/);
+  assert.match(r.stdout, /\n--- 4\. merge \(shell\) · timeout 1m\n/);
+});
+
 // What pr_review posts must not carry agent text: run its merge and post steps on hostile findings.
 test("pr_review posts only plain diff paths, sane lines, severity and area", T, () => {
   const steps = (parse(readFileSync(example("pr_review.yaml"), "utf8")) as { steps: { id: string; run?: string }[] }).steps;

@@ -5,7 +5,7 @@ description: Write, validate, run, schedule and diagnose potok workflows, YAML f
 
 # potok workflows
 
-A workflow is one YAML file, `.potok/<name>.yaml` in the repo, committed. Its steps are shell commands or agent calls and run one after another, in file order. Run state lives outside the repo in `~/.local/state/potok/`.
+A workflow is one YAML file, `.potok/<name>.yaml` in the repo, committed. Its steps are shell commands or agent calls and run one after another, in file order, unless `depends_on` lets them run side by side. Run state lives outside the repo in `~/.local/state/potok/`.
 
 Use potok when a job has several steps, needs an agent's success checked honestly (exit codes lie), should retry an agent behind a test, or runs on a schedule. A single command or a single agent call needs no workflow.
 
@@ -78,8 +78,9 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | `timeout` | Per attempt, like `90s`, `20m`, `2h`; default 30m. `verify` gets the same again |
 | `idle_timeout` | Agent steps: fail when the agent prints nothing this long. Off by default; tests are silent for long |
 | `continue_on_error` | `true`: later steps run even if this one fails; the run ends `ok_with_errors` |
+| `depends_on` | Steps above this one that it waits for; default all of them. See Parallel steps |
 
-Unknown fields are errors. `depends_on` (parallel steps) and per-step `isolate: worktree` come in v1.1 and are refused now.
+Unknown fields are errors. Per-step `isolate: worktree` is not built yet and is refused.
 
 ### The YAML trap
 
@@ -94,6 +95,7 @@ Shell steps never see `{{…}}`; they read environment variables, usually with `
 - `$POTOK_STEP_DIR` (this step's folder) and `$POTOK_RUN_DIR` (the run's): write files there for later steps.
 - `$POTOK_OUTPUT`: write this step's JSON output to it. Nothing written means output `null`.
 - `$POTOK_INPUT_<NAME>`, `$POTOK_STEP_<ID>_STATUS`, `$POTOK_STEP_<ID>_OUTPUT` (path to its `output.json`), `$POTOK_STEP_<ID>_DIR`, names upper-cased.
+- `$POTOK_STEP_<ID>_*` exist only for steps this one depends on, directly or through another.
 - Every step inherits potok's environment, so `GH_TOKEN` and agent logins work. There are no secret inputs; pass secrets through the environment.
 
 Prompts take `{{inputs.x}}`, `{{steps.<id>.output}}`, `{{steps.<id>.output.<field>}}` and `{{steps.<id>.dir}}`. Objects render as JSON; a skipped or failed step's values render empty. Other `{{ … }}`, such as Jinja or Go templates, stay as written; field names may be camelCase. For long data, point the agent at a file (`{{steps.commits.dir}}/output.json`) instead of pasting it. Give an agent step an `output_schema` whenever a later step reads its fields; `potok validate` then checks every `output.<field>` reference.
@@ -102,11 +104,26 @@ An agent step's output is its validated JSON, or without a schema its final mess
 
 ### `if`
 
-- `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>`, for a step above.
+- `<ref>` is `inputs.<name>`, `steps.<id>.status` or `steps.<id>.output.<field>`, for a step this one depends on, directly or through another.
 - Compared as text: JSON `true` and `3` are `true` and `3`. `== ""` compares with empty text.
 - A missing value (output of a skipped or failed step, or a field it lacks) makes the comparison false, for `!=` too. **Use `.status` (`ok`, `failed`, `skipped`) to react to skipped or failed steps.**
-- A failed step skips all later steps, unless it has `continue_on_error`.
+- A failed step skips all later steps, unless it has `continue_on_error`. Steps already running side by side finish.
 - No `and`, `or` or lengths: add a small shell step that writes a flag with `jq` and test that (`if: steps.decide.output.fix == true`).
+
+### Parallel steps
+
+A step without `depends_on` waits for every step above it. `depends_on` lists only the steps it needs, which must be above it; `[]` starts it at once. Up to 4 steps run at a time. From `examples/pr_review.yaml`, both reviews start once `diff` is done:
+
+```yaml
+  - id: review_security
+    depends_on: [diff]
+    agent: pi
+    permission: read
+```
+
+- References and `$POTOK_STEP_<ID>_*` work only for steps this one depends on, directly or through another; `validate` checks references.
+- A failure starts nothing new (no new step, no next attempt); running steps finish, the rest are skipped.
+- Side by side steps share one checkout. Do not run two steps that edit (shell steps or `permission: edit` agents) side by side; `validate` warns. Make one depend on the other.
 
 ### Attempts and verify
 
