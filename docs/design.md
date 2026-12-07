@@ -38,14 +38,14 @@ pi-tick and any agent start the runner; the runner runs shell steps itself and e
 `potok agent` runs one headless agent call and reports honestly whether it worked. The runner uses it for every agent step, and anyone can call it directly.
 
 ```
-potok agent --agent claude --prompt-file fix.md [--schema out.schema.json]
+potok agent --agent claude|pi --prompt-file fix.md [--schema out.schema.json]
             [--model sonnet] [--cwd .] [--permission edit|read]
             [--timeout 30m] [--idle-timeout 0] [--dir <folder>]
 ```
 
 - **stdout:** the validated JSON when a schema is given, else the agent's final message. Nothing else is printed there.
 - **Exit code:** 0 success, 1 the call failed (error kind in `result.json`), 2 bad usage.
-- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens, cost), `output.json`.
+- **Files in `--dir`** (default: a new folder under `~/.local/state/potok/agent/`): `prompt.md`, `out.jsonl` (the agent's full event stream, stdout and stderr), `result.json` (status, error kind, session id, duration, tokens and cost summed over both calls, `reask`: `null` or `{"ok": …}`), `output.json`. A re-ask appends to the same `out.jsonl`.
 - **`output.json`:** the validated JSON with a schema; without one, the final message as a JSON string.
 
 ### Adapters
@@ -62,10 +62,10 @@ One table entry per agent in one module, copied from pi-projects `src/agents.ts`
 
 ### Output check and re-ask
 
-1. Take the final assistant message from the event stream.
-2. Parse it whole, else its last fenced JSON block, and validate it against the schema with one JSON Schema library, even when the agent enforced the schema itself.
-3. On failure, resume the same session once with all tools off (claude `--tools ""`, pi `--no-tools`), asking for only the JSON and listing the errors. The re-ask cannot touch files and runs inside the call's timeout.
-4. Still invalid, or the session cannot be resumed: exit with `schema_invalid` and the reason.
+1. Take the agent's own checked value (claude's `structured_output`), else the last final message. claude gets the schema with `--json-schema`; pi, which has no such flag, gets it appended to the prompt.
+2. Parse the message whole, else its last fenced JSON block, and validate it against the schema with ajv (draft 2020-12, `format` not checked), even when the agent enforced the schema itself. A schema file that does not compile is bad usage (exit 2).
+3. On failure, or when claude gives up on its own check (`error_max_structured_output_retries`), resume the same session once with all tools off (claude `--resume <id> --tools ""`, which keeps its `StructuredOutput` tool; pi `--no-tools` with the same `--session-id`), asking for only the JSON, listing the errors and repeating the schema. The re-ask cannot touch files and runs inside the call's timeout. No re-ask after a signal or once the time is up.
+4. Still invalid, the re-ask failed, or the session cannot be resumed (pi only warns and starts a new one): exit with `schema_invalid` and the reason. A re-ask killed or out of time ends `killed` or `timeout`.
 
 ### Processes
 

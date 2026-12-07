@@ -9,23 +9,31 @@ export interface Usage {
 
 export interface Parsed {
   final: string;
+  answer: string; // the last final message alone: what the schema check reads when `structured` is missing
+  structured?: unknown; // a JSON value the agent itself checked against the schema
   error: string | null;
+  schemaFailed?: boolean; // the agent gave up on the schema it enforces; potok re-asks
+  newSession?: boolean; // a resume found no session and started a new one
   usage: Usage | null;
   completed: boolean; // the agent's own end event was seen
 }
 
-// edit: the agent's usual tools; read: only tools that read files, no shell (design.md, Permissions).
-export type Tools = "edit" | "read";
+// edit: the agent's usual tools; read: only tools that read files, no shell (design.md,
+// Permissions); none: the schema re-ask, which must not touch files.
+export type Tools = "edit" | "read" | "none";
 
 export interface ArgvOptions {
   sessionId: string;
+  resume: boolean;
   tools: Tools;
   model?: string;
+  schema?: string; // JSON Schema text
 }
 
 interface Adapter {
   argv(o: ArgvOptions): string[];
-  stdin(prompt: string): string; // the prompt goes on stdin, so `ps` does not show it to other users
+  // The prompt goes on stdin, so `ps` does not show it to other users.
+  stdin(prompt: string, schema?: string): string;
   parse(out: string): Parsed;
 }
 
@@ -55,6 +63,18 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 const CLAUDE_TOOLS_DENIED = "Task,Agent,Monitor,CronCreate,CronDelete,ScheduleWakeup,RemoteTrigger";
 const CLAUDE_READ = "Read,Grep,Glob";
+const CLAUDE_TOOLS = {
+  edit: ["--allowedTools", "Bash,Read,Grep,Glob,Edit(./**),Write(./**)"],
+  // Project and local settings still load, and their hooks run shell commands.
+  read: ["--tools", CLAUDE_READ, "--allowedTools", CLAUDE_READ, "--settings", '{"disableAllHooks":true}'],
+  none: ["--tools", "", "--settings", '{"disableAllHooks":true}'], // --json-schema's StructuredOutput tool stays
+};
+const PI_TOOLS = {
+  edit: [],
+  // --no-approve: project-local settings, skills and prompts are ignored, as an untrusted repo's would be.
+  read: ["--tools", "read,grep,find,ls", "--no-approve"],
+  none: ["--no-tools", "--no-approve"],
+};
 
 export const agents = {
   claude: {
@@ -63,13 +83,12 @@ export const agents = {
       process.env.POTOK_CLAUDE_BIN || "claude", "-p", "--output-format", "stream-json", "--verbose",
       "--strict-mcp-config", "--setting-sources", "project,local",
       "--permission-mode", "dontAsk",
-      ...(o.tools === "read"
-        // Project and local settings still load, and their hooks run shell commands.
-        ? ["--tools", CLAUDE_READ, "--allowedTools", CLAUDE_READ, "--settings", '{"disableAllHooks":true}']
-        : ["--allowedTools", "Bash,Read,Grep,Glob,Edit(./**),Write(./**)"]),
+      ...CLAUDE_TOOLS[o.tools],
       "--disallowedTools", CLAUDE_TOOLS_DENIED,
       ...(o.model ? ["--model", o.model] : []),
-      "--session-id", o.sessionId,
+      ...(o.schema ? ["--json-schema", o.schema] : []),
+      // --session-id fails on an existing session, --resume on a missing one.
+      o.resume ? "--resume" : "--session-id", o.sessionId,
     ],
     stdin: protect,
     // A background task adds a later `result` line; the last one can be a short
@@ -95,19 +114,26 @@ export const agents = {
       // Refused tools are worth surfacing but are not a failure of the turn.
       const texts = results.map((r) => String(r.result ?? "")).filter(Boolean);
       if (denied.length) texts.push(`(permission denied: ${[...new Set(denied)].join(", ")})`);
-      return { final: texts.join("\n\n"), error: errors.length ? errors.join("; ") : null, usage: results.length ? usage : null, completed: results.length > 0 };
+      const last = results.at(-1);
+      return {
+        final: texts.join("\n\n"), answer: String(last?.result ?? ""), structured: last?.structured_output ?? undefined,
+        error: errors.length ? errors.join("; ") : null,
+        // e.g. error_max_structured_output_retries
+        schemaFailed: results.some((r) => /structured_output/.test(String(r.subtype))),
+        usage: results.length ? usage : null, completed: results.length > 0,
+      };
     },
   },
   pi: {
     // pi creates the session with this id if it is missing, per cwd. It reads a piped stdin as the prompt.
     argv: (o) => [
       process.env.POTOK_PI_BIN || "pi", "-p", "--mode", "json", "--no-extensions", // built-in MCP is an extension too
-      // --no-approve: project-local settings, skills and prompts are ignored, as an untrusted repo's would be.
-      ...(o.tools === "read" ? ["--tools", "read,grep,find,ls", "--no-approve"] : []),
+      ...PI_TOOLS[o.tools],
       ...(o.model ? ["--model", o.model] : []),
       "--session-id", o.sessionId,
     ],
-    stdin: protect,
+    // pi has no schema flag, so the schema goes in the prompt.
+    stdin: (prompt: string, schema?: string) => protect(schema ? `${prompt}\n\nEnd your answer with one JSON value matching this JSON Schema:\n${schema}` : prompt),
     // The last assistant message is the answer; pi exits 0 on a model error.
     parse: (out) => {
       let final = "";
@@ -129,7 +155,9 @@ export const agents = {
         error = stop === "error" || stop === "aborted" ? String(m.errorMessage ?? `request ${stop}`)
           : stop === "length" ? "response truncated: output token limit reached" : null;
       }
-      return { final, error, usage, completed };
+      // pi only warns on stderr when --session-id finds no session, then starts a new one.
+      const newSession = out.includes("No project session found with id");
+      return { final, answer: final, error, newSession, usage, completed };
     },
   },
 } satisfies Record<string, Adapter>;

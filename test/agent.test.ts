@@ -14,6 +14,10 @@ const badModelStream = fixture("claude-bad-model.jsonl");
 const piOk = fixture("pi-ok.jsonl");
 const piKilled = fixture("pi-killed.jsonl");
 const piModelError = fixture("pi-model-error.jsonl");
+// Recorded from real claude calls with --json-schema: a first call, then a --resume with --tools "".
+const schemaOkStream = fixture("claude-schema-ok.jsonl");
+const reaskOkStream = fixture("claude-reask-ok.jsonl");
+const SCHEMA = { type: "object", properties: { word: { type: "string" }, n: { type: "integer" } }, required: ["word", "n"], additionalProperties: false };
 
 interface Result {
   status: string;
@@ -23,6 +27,7 @@ interface Result {
   exit_code: number | null;
   tokens: { input: number; output: number } | null;
   cost: number | null;
+  reask: { ok: boolean } | null;
 }
 
 // Each test gets its own HOME, so the default folder never touches the real ~/.local/state/potok.
@@ -31,7 +36,9 @@ function setup(env: Record<string, string> = {}, agent = "claude") {
   const promptFile = join(tmp, "prompt.md");
   writeFileSync(promptFile, "/say done");
   const dir = join(tmp, "run");
-  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), ...env };
+  const fullEnv = { ...process.env, HOME: tmp, POTOK_CLAUDE_BIN: fake, POTOK_PI_BIN: fake, FAKE_ARGV: join(tmp, "argv.json"), FAKE_PIDS: join(tmp, "pids.json"), FAKE_STDIN: join(tmp, "stdin.txt"), FAKE_COUNT: join(tmp, "count"), ...env };
+  const schemaFile = join(tmp, "out.schema.json");
+  writeFileSync(schemaFile, JSON.stringify(SCHEMA, null, 2));
   const start = (...extra: string[]) => {
     const child = spawn(process.execPath, [cli, "agent", "--agent", agent, "--prompt-file", promptFile, "--dir", dir, ...extra], { env: fullEnv });
     let stdout = "";
@@ -46,8 +53,10 @@ function setup(env: Record<string, string> = {}, agent = "claude") {
     await until(() => existsSync(fullEnv.FAKE_PIDS));
     return JSON.parse(readFileSync(fullEnv.FAKE_PIDS, "utf8"));
   };
-  const stdin = () => readFileSync(fullEnv.FAKE_STDIN, "utf8");
-  return { tmp, dir, stdin, start, run: (...extra: string[]) => start(...extra).done, result, pids, argv: (): string[] => JSON.parse(readFileSync(fullEnv.FAKE_ARGV, "utf8")) };
+  const stdin = (n = 1) => readFileSync(fullEnv.FAKE_STDIN + (n > 1 ? `.${n}` : ""), "utf8");
+  const calls = () => (existsSync(fullEnv.FAKE_COUNT) ? Number(readFileSync(fullEnv.FAKE_COUNT, "utf8")) : 0);
+  const output = (): unknown => JSON.parse(readFileSync(join(dir, "output.json"), "utf8"));
+  return { tmp, dir, schemaFile, stdin, calls, output, start, run: (...extra: string[]) => start(...extra).done, result, pids, argv: (n = 1): string[] => JSON.parse(readFileSync(fullEnv.FAKE_ARGV + (n > 1 ? `.${n}` : ""), "utf8")) };
 }
 
 async function until(check: () => boolean, ms = 10_000): Promise<void> {
@@ -277,4 +286,145 @@ test("pi: a cut-off answer or no agent_end fails", T, async () => {
   assert.equal((await k.run()).code, 1);
   assert.equal(k.result().error, "agent_error");
   assert.match(k.result().message, /pi ended without a final event \(exit 0\)/);
+});
+
+// A claude result line from the recorded stream, changed.
+function claudeResult(change: Record<string, unknown>): string {
+  const lines = readFileSync(okStream, "utf8").trim().split("\n");
+  return streamFile([...lines.slice(0, -1), JSON.stringify({ ...JSON.parse(lines.at(-1)!), ...change })]);
+}
+
+function piAnswer(text: string, extra: string[] = []): string {
+  const [session, end, agentEnd] = readFileSync(piOk, "utf8").trim().split("\n");
+  const m = JSON.parse(end!);
+  m.message.content = [{ type: "text", text }];
+  return streamFile([...extra, session!, JSON.stringify(m), agentEnd!]);
+}
+
+test("--schema: claude's structured output is the validated JSON on stdout", T, async () => {
+  const s = setup({ FAKE_STREAM: schemaOkStream });
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, '{"word":"banana","n":6}\n');
+  assert.deepEqual(s.output(), { word: "banana", n: 6 });
+  assert.equal(s.result().reask, null);
+  assert.equal(s.calls(), 1);
+  const argv = s.argv();
+  assert.equal(argv[argv.indexOf("--json-schema") + 1], JSON.stringify(SCHEMA));
+});
+
+test("--schema: pi's answer parsed whole, or its last fenced block; the schema is in the prompt", T, async () => {
+  const whole = setup({ FAKE_STREAM: piAnswer('{"word":"fig","n":3}') }, "pi");
+  const r = await whole.run("--schema", whole.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, '{"word":"fig","n":3}\n');
+  assert.match(whole.stdin(), /^ \/say done\n\nEnd your answer with one JSON value matching this JSON Schema:\n\{"type":"object"/);
+  const fenced = setup({ FAKE_STREAM: piAnswer('Here:\n```json\n{"word":"no"}\n```\nand\n```json\n{"word":"kiwi","n":4}\n```\n') }, "pi");
+  const r2 = await fenced.run("--schema", fenced.schemaFile);
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.deepEqual(fenced.output(), { word: "kiwi", n: 4 });
+});
+
+test("--schema: an invalid answer gets one tool-less re-ask in the same session", T, async () => {
+  const s = setup({ FAKE_STREAMS: [okStream, reaskOkStream].join(",") });
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, '{"word":"strawberry","n":10}\n');
+  const res = s.result();
+  assert.deepEqual(res.reask, { ok: true });
+  assert.deepEqual(res.tokens, { input: 37895 + 8726, output: 79 + 75 }); // summed over both calls
+  assert.ok(Math.abs(res.cost! - (0.0017581200000000002 + 0.0017825000000000002)) < 1e-12);
+  const argv = s.argv(2);
+  assert.equal(argv[argv.indexOf("--resume") + 1], res.session_id);
+  assert.ok(!argv.includes("--session-id"));
+  assert.equal(argv[argv.indexOf("--tools") + 1], "");
+  assert.ok(!argv.includes("--allowedTools"));
+  assert.match(s.stdin(2), /neither JSON nor ends with a fenced JSON block/);
+  assert.match(s.stdin(2), /"required":\["word","n"\]/);
+  const out = readFileSync(join(s.dir, "out.jsonl"), "utf8");
+  assert.match(out, /"result":"done"[\s\S]*strawberry/); // both calls in one transcript
+});
+
+test("--schema: the re-ask lists the schema errors; still invalid is schema_invalid", T, async () => {
+  const s = setup({ FAKE_STREAMS: [claudeResult({ result: '{"word":"x"}' }), claudeResult({ result: '{"word":1,"n":2}' })].join(",") });
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 1);
+  assert.match(s.stdin(2), /- \/ must have required property 'n'/);
+  const res = s.result();
+  assert.equal(res.error, "schema_invalid");
+  assert.match(res.message, /\/word must be string/);
+  assert.deepEqual(res.reask, { ok: false });
+  assert.equal(s.output(), null);
+  assert.equal(r.stdout, "");
+});
+
+test("--schema: claude giving up on its own schema check gets the re-ask", T, async () => {
+  const s = setup({ FAKE_STREAMS: [claudeResult({ subtype: "error_max_structured_output_retries", is_error: true, result: "" }), reaskOkStream].join(",") });
+  const r = await s.run("--schema", s.schemaFile);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(s.result().reask, { ok: true });
+});
+
+test("--schema: a failed re-ask is schema_invalid", T, async () => {
+  const s = setup({ FAKE_STREAMS: [okStream, badModelStream].join(",") });
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /^the re-ask failed: There's an issue/);
+});
+
+test("--schema: pi starting a new session on the re-ask is schema_invalid", T, async () => {
+  const warning = "Warning: No project session found with id 'x'; creating a new session with that id.";
+  const s = setup({ FAKE_STREAMS: [piAnswer("no json"), piAnswer('{"word":"fig","n":3}', [warning])].join(",") }, "pi");
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /no session to resume/);
+  const argv = s.argv(2);
+  assert.ok(argv.includes("--no-tools"));
+  assert.equal(argv[argv.indexOf("--session-id") + 1], s.result().session_id);
+});
+
+test("--schema: no re-ask once the call's time is up", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream, FAKE_HANG: "1" });
+  assert.equal((await s.run("--schema", s.schemaFile, "--timeout", "1s")).code, 1);
+  assert.equal(s.result().error, "schema_invalid");
+  assert.match(s.result().message, /^no time left to re-ask/);
+  assert.equal(s.calls(), 1);
+});
+
+test("--schema: a kill before the re-ask ends the call without one", T, async () => {
+  const s = setup({ FAKE_STREAM: okStream, FAKE_HANG: "1" });
+  const r = s.start("--schema", s.schemaFile);
+  const p = await s.pids();
+  r.child.kill("SIGTERM");
+  assert.equal((await r.done).code, 1);
+  assert.equal(s.result().error, "killed");
+  assert.equal(s.calls(), 1);
+  await until(() => dead(p.agent) && dead(p.grandchild));
+});
+
+test("--schema: a kill during the re-ask kills its tree", T, async () => {
+  const noFinal = streamFile(readFileSync(okStream, "utf8").trim().split("\n").slice(0, -1));
+  const s = setup({ FAKE_STREAMS: [okStream, noFinal].join(","), FAKE_HANG: "2" });
+  const r = s.start("--schema", s.schemaFile);
+  const p = await s.pids();
+  r.child.kill("SIGTERM");
+  assert.equal((await r.done).code, 1);
+  const res = s.result();
+  assert.equal(res.error, "killed");
+  assert.deepEqual(res.reask, { ok: false });
+  assert.equal(s.calls(), 2);
+  await until(() => dead(p.agent) && dead(p.grandchild));
+});
+
+test("--schema: a bad schema file is bad usage; format is not checked", T, async () => {
+  const s = setup({ FAKE_STREAM: piAnswer('{"mail":"not an address"}') }, "pi");
+  for (const body of ["{nope", '{"type":"nope"}']) {
+    writeFileSync(s.schemaFile, body);
+    const r = await s.run("--schema", s.schemaFile);
+    assert.equal(r.code, 2, body);
+    assert.match(r.stderr, /--schema .*out\.schema\.json: /);
+  }
+  assert.equal(s.calls(), 0);
+  writeFileSync(s.schemaFile, JSON.stringify({ type: "object", properties: { mail: { type: "string", format: "email" } } }));
+  assert.equal((await s.run("--schema", s.schemaFile)).code, 0);
 });

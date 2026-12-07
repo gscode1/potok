@@ -1,21 +1,23 @@
 // `potok agent`: one headless agent call that reports honestly whether it worked (design.md, Layer 1).
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { agents, type AgentName, type Parsed, type Tools } from "./agents.ts";
+import { agents, type AgentName, type Parsed, type Tools, type Usage } from "./agents.ts";
+import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 import { agentEnv, keepAwake, killTree } from "./proc.ts";
 
 export const agentUsage =
-  "usage: potok agent --agent claude|pi --prompt-file <file> [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--dir <folder>]";
+  "usage: potok agent --agent claude|pi --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--dir <folder>]";
 
-type ErrorKind = "agent_error" | "timeout" | "killed" | "spawn_error" | "internal";
+type ErrorKind = "agent_error" | "schema_invalid" | "timeout" | "killed" | "spawn_error" | "internal";
 
 interface Options {
   agent: AgentName;
   prompt: string;
+  schema?: Schema;
   model?: string;
   cwd: string;
   permission: Tools;
@@ -53,6 +55,7 @@ function parseOptions(args: string[]): Options {
     options: {
       agent: { type: "string" },
       "prompt-file": { type: "string" },
+      schema: { type: "string" },
       model: { type: "string" },
       cwd: { type: "string" },
       permission: { type: "string", default: "edit" },
@@ -68,6 +71,7 @@ function parseOptions(args: string[]): Options {
   return {
     agent: v.agent as AgentName,
     prompt: readFileSync(v["prompt-file"], "utf8"),
+    schema: v.schema ? schemaFrom(v.schema) : undefined,
     model: v.model,
     cwd,
     permission: v.permission,
@@ -75,6 +79,14 @@ function parseOptions(args: string[]): Options {
     timeoutMs: duration(v.timeout),
     dir: resolve(v.dir ?? join(homedir(), ".local", "state", "potok", "agent", runId())),
   };
+}
+
+function schemaFrom(file: string): Schema {
+  try {
+    return loadSchema(file);
+  } catch (err) {
+    throw new Error(`--schema ${file}: ${(err as Error).message}`);
+  }
 }
 
 // Temp file and rename, so a reader never sees half a file.
@@ -90,9 +102,16 @@ function plainTail(out: string): string {
   return lines.length ? `: ${lines.slice(-5).join(" | ").slice(-600)}` : "";
 }
 
+// The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C)
+// misses it: potok's handler sets `received` and calls `stop` of the running call.
+interface Signals {
+  received: boolean;
+  stop: () => void;
+}
+
 // Runs the agent in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], input: string, cwd: string, out: number, timeoutMs: number): Promise<Ending> {
+function run(argv: string[], input: string, cwd: string, out: number, deadline: number, signals: Signals): Promise<Ending> {
   const end: Ending = { code: null, signal: null, timedOut: false, killed: false };
   let child: ChildProcess;
   try {
@@ -107,25 +126,22 @@ function run(argv: string[], input: string, cwd: string, out: number, timeoutMs:
     let exited = false;
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= child.pid ? killTree(child.pid) : Promise.resolve());
-    const deadline = Date.now() + timeoutMs;
     // Checked against the wall clock, so laptop sleep can't stretch the deadline.
     const timer = setInterval(() => {
       if (exited || stopping || Date.now() < deadline) return;
       end.timedOut = true;
       void stop();
     }, 250);
-    // The agent is in its own group, so a signal to potok's group (pi-tick kill, Ctrl+C) misses it.
-    const onSignal = () => {
+    signals.stop = () => {
       if (exited) return;
       if (!stopping) end.killed = true;
       void stop();
     };
-    process.on("SIGTERM", onSignal);
-    process.on("SIGINT", onSignal);
     const settle = async () => {
       if (exited) return;
       exited = true;
       clearInterval(timer);
+      signals.stop = () => {};
       await stopping;
       done(end);
     };
@@ -140,11 +156,13 @@ function run(argv: string[], input: string, cwd: string, out: number, timeoutMs:
   });
 }
 
+const KILLED = "stopped by a signal; the agent's process tree was killed";
+
 function decide(o: Options, end: Ending, parsed: Parsed, out: string): [ErrorKind | null, string] {
   if (end.spawnError) return ["spawn_error", `could not start ${o.agent}: ${end.spawnError}`];
   // A finished answer stands even when a kill or the deadline came after it.
   if (parsed.completed && !parsed.error) return [null, ""];
-  if (end.killed) return ["killed", "stopped by a signal; the agent's process tree was killed"];
+  if (end.killed) return ["killed", KILLED];
   if (end.timedOut) return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`];
   if (parsed.error) return ["agent_error", parsed.error];
   const how = end.signal ? `signal ${end.signal}` : `exit ${end.code}`;
@@ -171,26 +189,64 @@ export async function agentCommand(args: string[]): Promise<number> {
     console.error(`potok agent: cannot create ${o.dir}: ${(err as Error).message}`);
     return 1;
   }
+  const signals: Signals = { received: false, stop: () => {} };
+  const onSignal = () => {
+    signals.received = true;
+    signals.stop();
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   try {
     keepAwake(process.pid);
     writeFileSync(join(o.dir, "prompt.md"), o.prompt, { mode: 0o600 });
+    const deadline = Date.now() + o.timeoutMs;
+    const adapter = agents[o.agent];
     const outFile = join(o.dir, "out.jsonl");
     const out = openSync(outFile, "w", 0o600);
-    const adapter = agents[o.agent];
-    const end = await run(adapter.argv({ sessionId, tools: o.permission, model: o.model }), adapter.stdin(o.prompt), o.cwd, out, o.timeoutMs);
-    closeSync(out);
-    const text = readFileSync(outFile, "utf8");
-    let parsed: Parsed;
-    try {
-      parsed = agents[o.agent].parse(text);
-    } catch (err) {
-      parsed = { final: "", error: `could not parse ${o.agent} output: ${(err as Error).message}`, usage: null, completed: false };
+    // A re-ask appends to the same out.jsonl; each call is parsed from its own bytes.
+    const call = async (resume: boolean, tools: Tools, input: string) => {
+      const from = fstatSync(out).size;
+      const argv = adapter.argv({ sessionId, resume, tools, model: o.model, schema: o.schema?.text });
+      const end = await run(argv, input, o.cwd, out, deadline, signals);
+      const text = readFileSync(outFile).subarray(from).toString("utf8");
+      let parsed: Parsed;
+      try {
+        parsed = adapter.parse(text);
+      } catch (err) {
+        parsed = { final: "", answer: "", error: `could not parse ${o.agent} output: ${(err as Error).message}`, usage: null, completed: false };
+      }
+      return { end, parsed, text, decided: decide(o, end, parsed, text) };
+    };
+    const first = await call(false, o.permission, adapter.stdin(o.prompt, o.schema?.text));
+    let last = first;
+    let [error, message] = first.decided;
+    let value: unknown = first.parsed.final;
+    let reask: { ok: boolean } | null = null;
+    // An agent that gave up on the schema it enforces gets the re-ask too.
+    if (o.schema && (!error || (error === "agent_error" && first.parsed.schemaFailed))) {
+      const checked = check(o.schema, first.parsed);
+      if (checked.ok) [error, message, value] = [null, "", checked.value];
+      // A kill, also one between the calls, ends the call: no second agent.
+      else if (signals.received) [error, message] = ["killed", KILLED];
+      else if (Date.now() >= deadline) [error, message] = ["schema_invalid", `no time left to re-ask: ${checked.errors.join("; ")}`];
+      else {
+        last = await call(true, "none", adapter.stdin(reaskPrompt(o.schema, checked.errors)));
+        const again = check(o.schema, last.parsed);
+        const [e2, m2] = last.decided;
+        reask = { ok: false };
+        if (e2 === "killed" || e2 === "timeout") [error, message] = [e2, m2];
+        else if (last.parsed.newSession) [error, message] = ["schema_invalid", "the re-ask found no session to resume"];
+        else if (e2) [error, message] = ["schema_invalid", `the re-ask failed: ${m2}`];
+        else if (!again.ok) [error, message] = ["schema_invalid", again.errors.join("; ")];
+        else [error, message, value, reask.ok] = [null, "", again.value, true];
+      }
     }
-    const [error, message] = decide(o, end, parsed, text);
-    const usage = parsed.usage;
-    writeJson(join(o.dir, "output.json"), error ? null : parsed.final);
+    closeSync(out);
+    const used = (last === first ? [first] : [first, last]).map((c) => c.parsed.usage).filter((u): u is Usage => u !== null);
+    const usage = used.length ? used.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, cost: a.cost + u.cost })) : null;
+    writeJson(join(o.dir, "output.json"), error ? null : value);
     writeJson(join(o.dir, "result.json"), result(error, message, {
-      exit_code: end.code, signal: end.signal,
+      exit_code: last.end.code, signal: last.end.signal, reask,
       tokens: usage && { input: usage.input, output: usage.output }, cost: usage?.cost ?? null,
     }));
     if (error) {
@@ -198,7 +254,8 @@ export async function agentCommand(args: string[]): Promise<number> {
       console.error(`potok agent: files in ${o.dir}\npotok agent: ${error}: ${message}`);
       return 1;
     }
-    process.stdout.write(parsed.final.endsWith("\n") ? parsed.final : `${parsed.final}\n`);
+    const text = o.schema ? JSON.stringify(value) : String(value);
+    process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
     return 0;
   } catch (err) {
     const message = (err as Error).stack ?? String(err);
@@ -209,5 +266,8 @@ export async function agentCommand(args: string[]): Promise<number> {
     }
     console.error(`potok agent: internal: ${message}`);
     return 1;
+  } finally {
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
   }
 }
