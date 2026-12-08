@@ -151,7 +151,7 @@ async function startDetached(args: string[], name: string, started: string, read
 export async function runCommand(args: string[]): Promise<number> {
   let wf: Workflow;
   let inputs: Record<string, string>;
-  let repo: Repo;
+  let repo: Repo, wfDir: string;
   let id = runId();
   let detach = false;
   try {
@@ -167,11 +167,11 @@ export async function runCommand(args: string[]): Promise<number> {
     if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
     if (!repo.git && wf.steps.some((s) => s.isolate)) throw new Error(`${process.cwd()} is not in a git repository, which isolate: worktree needs`);
+    wfDir = join(stateRoot(), repo.key, wf.name);
+    mkdirSync(wfDir, { recursive: true, mode: 0o700 });
   } catch (err) {
     return invalid(err);
   }
-  const wfDir = join(stateRoot(), repo.key, wf.name);
-  mkdirSync(wfDir, { recursive: true, mode: 0o700 });
   const runDir = join(wfDir, id);
   if (detach) return startDetached(["run", ...args.filter((a) => a !== "--detach"), "--run-id", id], wf.name, `started run ${id}`, () => existsSync(join(runDir, "events.jsonl")), join(wfDir, "lock"));
   return locked(wfDir, wf.name, id, () => execute(wf, inputs, repo, runDir, id));

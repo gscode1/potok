@@ -133,6 +133,14 @@ test("bad usage and inputs exit 2", T, () => {
   assert.deepEqual(runDirs(s.home), []);
 });
 
+test("a state folder that cannot be made is a potok: line and exit 2", T, () => {
+  const s = setup(`name: st\nsteps:\n  - id: a\n    run: "true"\n`);
+  mkdirSync(join(s.home, ".local"), { mode: 0o500 });
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^potok: EACCES: permission denied, mkdir '.*'\n$/);
+});
+
 test("outside a git repository the folder is the root; isolate: worktree is refused", T, () => {
   const home = tempDir("potok-home-");
   const outside = tempDir();
