@@ -2,7 +2,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { keepAwake, killTree } from "@gscode1/agent-adapters/proc";
 import { runId, writeJson } from "./agent.ts";
@@ -200,10 +200,10 @@ function planResume(runDir: string, repo: Repo, id: string): { wf: Workflow; inp
   const from = ev[session(ev)]!;
   const end = ev.slice(session(ev)).findLast((e) => e.type === "run_end");
   if (end?.status === "ok") throw new Error(`run ${id} ended ok; nothing to resume`);
-  // The same bytes, so step numbers, ids and inputs mean what they meant in the run.
-  const rel = relative(String(start.repo), String(start.file));
-  const file = join(repo.root, rel);
-  if (!existsSync(file) || hashFile(file) !== start.file_hash) throw new Error(`${rel} changed since run ${id}; run it from the start`);
+  // The same bytes, so step numbers, ids and inputs mean what they meant in the run. A file outside the repo is found by its recorded path: relative to the repo it depends on the checkout's depth.
+  const rel = relative(String(start.repo), String(start.file)), outside = rel.startsWith("..") || isAbsolute(rel);
+  const file = outside ? String(start.file) : join(repo.root, rel);
+  if (!existsSync(file) || hashFile(file) !== start.file_hash) throw new Error(`${outside ? file : rel} changed since run ${id}; run it from the start`);
   const wf = loadWorkflow(file);
   // Kept steps may have committed: their commits must be in this checkout.
   const head = (end?.head ?? from.head) as string | null | undefined;
