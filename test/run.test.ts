@@ -126,6 +126,14 @@ test("shell output is checked against output_schema", T, () => {
   assert.match(r.stdout, /failed at a \(schema_invalid\) after \d+s: \/n must be integer/);
 });
 
+test("a command too long to start is a spawn_error, not internal", T, () => {
+  // 3 MB: beyond macOS's 1 MB ARG_MAX and Linux's 128 KB limit for one argument, so exec fails with E2BIG.
+  const s = setup(`name: huge\nsteps:\n  - id: a\n    attempts: 2\n    run: "true # ${"x".repeat(3_000_000)}"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout.trim().split("\n").at(-1)!, /failed at a \(spawn_error\) attempt 1\/2 after \d+s: could not start in .*: spawn E2BIG · run /);
+});
+
 test("bad usage and inputs exit 2", T, () => {
   const s = setup(`name: u\ninputs:\n  x: { required: true }\nsteps:\n  - id: a\n    run: "true"\n`);
   assert.match(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo }).stderr, /input x is required/);

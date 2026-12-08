@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { keepAwake, killTree } from "@gscode1/agent-adapters/proc";
-import { runId, writeJson } from "./agent.ts";
+import { how, run, runId, writeJson, type Ending } from "./agent.ts";
 import { compileSchema, validate } from "./output.ts";
 import { appendEvent, findRepo, isSurely, processStart, readEvents, readJson, releaseLock, type Repo, session, stateRoot, takeLock, type Event } from "./state.ts";
 import { cost, findRun } from "./show.ts";
@@ -15,13 +15,6 @@ export const runUsage = "usage: potok run <file> [--input name=value]... [--dry-
 export const resumeUsage = "usage: potok resume <run-id> [--detach]";
 
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-
-interface Ended {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  timedOut: boolean;
-  spawnError?: string;
-}
 
 // The end of one attempt, as its step_end event and result.json record it.
 interface Outcome {
@@ -56,33 +49,13 @@ interface At {
   message: string;
 }
 
-// Runs argv in its own process group, so killTree reaches it and everything it started,
-// and a signal to potok's group does not: potok owns the kill. Wall-clock deadline.
-function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile: string, timeoutMs: number, started: (pid: number) => void): Promise<Ended> {
-  const end: Ended = { code: null, signal: null, timedOut: false };
+// Runs argv like an agent call (agent.ts run), with no input and no idle limit. potok owns the kill:
+// on a signal its abort kills the tree by the pid `started` gets.
+async function spawnStep(argv: string[], cwd: string, env: NodeJS.ProcessEnv, outFile: string, timeoutMs: number, started: (pid: number) => void): Promise<Ending> {
   const out = openSync(outFile, "a", 0o600);
-  return new Promise((done) => {
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", out, out] });
-    closeSync(out);
-    if (child.pid) started(child.pid);
-    let killing: Promise<void> | undefined;
-    const deadline = Date.now() + timeoutMs;
-    const timer = setInterval(() => {
-      if (Date.now() < deadline || killing || !child.pid) return;
-      end.timedOut = true;
-      killing = killTree(child.pid);
-    }, 250);
-    child.once("error", (err) => {
-      end.spawnError = `could not start in ${cwd}: ${err.message}`;
-      if (!child.pid) done(end); // no close follows a failed spawn
-    });
-    child.once("close", async (code, signal) => {
-      clearInterval(timer);
-      [end.code, end.signal] = [code, signal];
-      await killing;
-      done(end);
-    });
-  });
+  const end = await run(argv, env, null, cwd, out, Date.now() + timeoutMs, 0, { received: false, stop: () => {} }, started).finally(() => closeSync(out));
+  if (end.spawnError) end.spawnError = `could not start in ${cwd}: ${end.spawnError}`;
+  return end;
 }
 
 // Only the last bytes: a step's log can be larger than memory, or than a string can hold.
@@ -94,7 +67,12 @@ function tail(file: string, bytes: number): string {
   closeSync(fd);
   return buf.toString("utf8", 0, n).trim();
 }
-const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
+// ": <the log's last line>", or nothing for an empty log.
+const lastLine = (file: string) => {
+  const line = tail(file, 4096).split("\n").at(-1)!.slice(-300);
+  return line ? `: ${line}` : "";
+};
+const stepDir = (runDir: string, s: Step) => join(runDir, "steps", `${String(s.n).padStart(2, "0")}-${s.id}`);
 
 // `git -C <dir> <command> <subcommand> ...`. Not spawnSync: a large checkout must not hold up signal handling.
 // Hooks off: worktree add exits with a failing post-checkout hook's status (git-lfs, husky) though the worktree was made.
@@ -232,7 +210,7 @@ function planResume(runDir: string, repo: Repo, id: string): { wf: Workflow; inp
   const steps = Object.create(null) as Values["steps"];
   for (const s of wf.steps) {
     const e = last.get(s.id);
-    const dir = join(runDir, "steps", `${String(s.n).padStart(2, "0")}-${s.id}`);
+    const dir = stepDir(runDir, s);
     // A step whose worktree or output is gone cannot hand its work on.
     const ok = e?.status === "ok" && existsSync(join(dir, "output.json")) && (!s.isolate || existsSync(join(dir, "wt")));
     // Only an `if` skip is kept; a step skipped after a failure never ran.
@@ -371,17 +349,20 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   // An isolated step's cwd is relative to its worktree.
   const cwdOf = (step: Step, dir: string) => resolve(step.isolate ? join(dir, "wt") : repo.root, step.cwd ?? ".");
 
+  // A started process of a step: the runner's abort kills its tree by this pid.
+  const started = (step: Step, attempt: number, type: string, extra: Record<string, unknown> = {}) => (pid: number) => {
+    running.get(step.id)!.pid = pid;
+    emit({ type, step: step.id, attempt, pid, pid_start: processStart(pid), ...extra });
+  };
+
   const shellAttempt = async (step: Step, attempt: number, dir: string, adir: string): Promise<Outcome> => {
     const outFile = join(adir, "out.log");
     const outputFile = join(adir, "output.json");
-    const end = await spawnStep(["/bin/sh", "-c", step.run!], cwdOf(step, dir), stepEnv(step, dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, (pid) => {
-      running.get(step.id)!.pid = pid;
-      emit({ type: "step_start", step: step.id, attempt, pid, pid_start: processStart(pid) });
-    });
+    const end = await spawnStep(["/bin/sh", "-c", step.run!], cwdOf(step, dir), stepEnv(step, dir, { POTOK_OUTPUT: outputFile }), outFile, step.timeoutMs, started(step, attempt, "step_start"));
     const fail = (error: string, message: string): Outcome => ({ status: "failed", error, message, output: null });
     if (end.spawnError) return fail("spawn_error", end.spawnError);
     if (end.timedOut) return fail("timeout", `no end within ${step.timeout}; the step's process tree was killed`);
-    if (end.code !== 0) return fail("exit_code", `${end.signal ? `signal ${end.signal}` : `exit ${end.code}`}${lastLine(outFile) ? `: ${lastLine(outFile)}` : ""}`);
+    if (end.code !== 0) return fail("exit_code", `${how(end)}${lastLine(outFile)}`);
     let output: unknown = null;
     try {
       const text = readFileSync(outputFile, "utf8");
@@ -405,15 +386,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       ...(step.model ? [`--model=${step.model}`] : []), ...(step.thinking ? ["--thinking", step.thinking] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
       ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
     ];
-    const started = (event: string) => (pid: number) => {
-      running.get(step.id)!.pid = pid;
-      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent, model: step.model, thinking: step.thinking } : {}) });
-    };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
     const agentLog = join(adir, "agent.log");
-    const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), agentLog, step.timeoutMs + 60_000, started("step_start"));
+    const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), agentLog, step.timeoutMs + 60_000, started(step, attempt, "step_start", { agent: step.agent, model: step.model, thinking: step.thinking }));
     const r = readJson(join(adir, "result.json")) as Record<string, unknown> | undefined;
-    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json${lastLine(agentLog) ? `: ${lastLine(agentLog)}` : ""}`, output: null, tokens: r?.tokens, cost: typeof r?.cost === "number" ? r.cost : null };
+    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json${lastLine(agentLog)}`, output: null, tokens: r?.tokens, cost: typeof r?.cost === "number" ? r.cost : null };
     if (end.spawnError) return { ...o, error: "spawn_error", message: end.spawnError };
     if (end.timedOut) return { ...o, error: "timeout", message: `potok agent did not end within ${step.timeout} and a minute` };
     if (!r) return o;
@@ -423,17 +400,25 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     if (!step.verify || ended) return done;
     const log = join(adir, "verify.log");
     const t = Date.now();
-    const v = await spawnStep(["/bin/sh", "-c", step.verify], cwd, stepEnv(step, dir, {}), log, step.timeoutMs, started("verify_start"));
+    const v = await spawnStep(["/bin/sh", "-c", step.verify], cwd, stepEnv(step, dir, {}), log, step.timeoutMs, started(step, attempt, "verify_start"));
     if (ended) return done;
     emit({ type: "verify", step: step.id, attempt, exit: v.code, ms: Date.now() - t });
     if (v.spawnError || v.timedOut) return { ...o, error: "verify_failed", message: v.spawnError ?? `verify did not end within ${step.timeout}` };
-    if (v.code !== 0) return { ...o, error: "verify_failed", message: `verify ${v.signal ? `signal ${v.signal}` : `exit ${v.code}`}${lastLine(log) ? `: ${lastLine(log)}` : ""}` };
+    if (v.code !== 0) return { ...o, error: "verify_failed", message: `verify ${how(v)}${lastLine(log)}` };
     return done;
   };
 
   // One step from its folder to its output. It never rejects, so the scheduler's race always wakes.
   const runStep = async (r: Running): Promise<void> => {
     const { step, dir } = r;
+    // The step's value, and the run's failure if it is one.
+    const settle = (o: Outcome, attempt: number) => {
+      if (existsSync(dir)) writeJson(join(dir, "output.json"), o.status === "ok" ? o.output : null); // the error may be that it could not be created
+      values.steps[step.id] = { status: o.status, output: o.output, dir } satisfies Done;
+      counts.ran++;
+      if (o.status === "failed" && step.continueOnError) failures.push(step.id);
+      else if (o.status === "failed") failed ??= { step, attempt, error: o.error!, message: o.message };
+    };
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 }); // a resumed step reuses its folder
       if (step.if && !holds(step.if, values)) {
@@ -483,23 +468,14 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         // A kill or a missing program will not go better a second time; after another step failed the run, no more tries.
         if (o.status === "ok" || o.error === "spawn_error" || o.error === "internal" || o.error === "killed" || failed) break;
       }
-      if (!o) return;
-      writeJson(join(dir, "output.json"), o.status === "ok" ? o.output : null);
-      values.steps[step.id] = { status: o.status, output: o.output, dir } satisfies Done;
-      counts.ran++;
-      if (o.status === "failed" && step.continueOnError) failures.push(step.id);
-      else if (o.status === "failed") failed ??= { step, attempt, error: o.error!, message: o.message };
+      if (o) settle(o, attempt);
     } catch (err) {
       // Not after a signal: abort has written this step's end.
       if (ended) return;
       const message = (err as Error).stack ?? String(err);
       emit({ type: "step_end", step: step.id, attempt: r.attempt, status: "failed", error: "internal", message, ms: null, tokens: null, cost: null });
-      if (existsSync(dir)) writeJson(join(dir, "output.json"), null); // the error may be that it could not be created
       progress(step, r.attempt, { status: "failed", error: "internal" });
-      values.steps[step.id] = { status: "failed", output: null, dir };
-      counts.ran++;
-      if (step.continueOnError) failures.push(step.id);
-      else failed ??= { step, attempt: r.attempt, error: "internal", message };
+      settle({ status: "failed", error: "internal", message, output: null }, r.attempt);
     } finally {
       running.delete(step.id);
     }
@@ -514,7 +490,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
         if (ended || failed || running.size >= PARALLEL) break;
         if (![...step.ancestors].every((id) => Object.hasOwn(values.steps, id))) continue;
         pending.splice(pending.indexOf(step), 1);
-        const r: Running = { step, attempt: base(step) + 1, dir: join(runDir, "steps", `${String(step.n).padStart(2, "0")}-${step.id}`), done: Promise.resolve() };
+        const r: Running = { step, attempt: base(step) + 1, dir: stepDir(runDir, step), done: Promise.resolve() };
         running.set(step.id, r);
         r.done = runStep(r);
       }
