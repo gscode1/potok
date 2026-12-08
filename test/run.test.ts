@@ -157,7 +157,7 @@ test("a broken git repository is an error, not a plain folder", T, () => {
   writeFileSync(join(dir, "wf.yaml"), "name: u\nsteps:\n  - id: a\n    run: 'true'\n");
   const r = potok(["run", "wf.yaml"], { home, cwd: dir });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /^potok: git: fatal: not a git repository: /);
+  assert.match(r.stderr, /^potok: git: fatal: /); // the wording differs between git versions
   assert.deepEqual(runDirs(home), []);
 });
 
