@@ -134,6 +134,11 @@ test("list shows the repo's workflows, then the user's in ~/.potok; outside git 
   assert.match(s.p("list").stdout, /\nmine {2}~\/\.potok\/mine\.yaml {2}ok \d{8}-\d{6}-[0-9a-f]{4} {2}Shared\.\n$/);
   const outside = tempDir();
   assert.equal(potok(["list"], { home: s.home, cwd: outside }).stdout, "mine  ~/.potok/mine.yaml  never run  Shared.\n");
+  // From a subfolder the paths still run.
+  mkdirSync(join(s.repo, "src"));
+  const sub = potok(["list"], { home: s.home, cwd: join(s.repo, "src") }).stdout;
+  assert.match(sub, /^\.\.\/\.potok\/broken\.yaml {2}invalid: .*\ndemo {2}\.\.\/\.potok\/demo\.yaml {2}/);
+  assert.equal(potok(["run", "../.potok/demo.yaml", "--dry-run"], { home: s.home, cwd: join(s.repo, "src") }).status, 0);
   // In the home folder its .potok is listed once.
   assert.equal(potok(["list"], { home: s.home, cwd: s.home }).stdout, "mine  .potok/mine.yaml  never run  Shared.\n");
 });
