@@ -44,7 +44,7 @@ test("list, log and show a failed run", T, () => {
   const show = s.p("show", id);
   assert.equal(show.status, 0);
   assert.match(show.stdout, /^potok: demo failed at b \(verify_failed\) after \d+s: verify exit 1: 2 tests still fail · run /);
-  assert.match(show.stdout, /\n {2}a {16}ok {7}\d+s\n {2}b {16}failed {3}\d+s · 37974 tokens · <\$0\.01 · verify_failed\n/);
+  assert.match(show.stdout, /\n {2}a {16}ok {7}\d+s\n {2}b {16}failed {3}\d+s · claude · 37974 tokens · <\$0\.01 · verify_failed\n/);
   assert.match(show.stdout, /\nb: verify_failed: verify exit 1: 2 tests still fail\n→ Bash echo hi\ndone\n--- verify\n2 tests still fail\n\nfiles: /);
   assert.equal(s.p("show", id, "--step", "a").stdout, "--- attempt-1\nhello\n");
   const j = JSON.parse(s.p("show", id, "--json").stdout) as { status: string; failed_step: string; steps: { step: string; status: string; agent?: string }[] };

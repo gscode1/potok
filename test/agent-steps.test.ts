@@ -89,6 +89,10 @@ steps:
   const end = events(s).find((e) => e.type === "step_end" && e.step === "b")!;
   assert.equal(end.status, "ok");
   assert.ok(Number(end.cost) > 0);
+  const id = dir.split("/").at(-1)!;
+  assert.match(potok(["show", id], { home: s.home, cwd: s.repo }).stdout, /\n {2}b +ok +\S+ · claude haiku medium · /);
+  const shown = JSON.parse(potok(["show", id, "--json"], { home: s.home, cwd: s.repo }).stdout) as { steps: { step: string; model?: string; thinking?: string }[] };
+  assert.deepEqual(shown.steps.filter((x) => x.model).map((x) => [x.step, x.model, x.thinking]), [["b", "haiku", "medium"]]);
 });
 
 test("a reported cost of 0 reaches step_end as 0, not null", T, () => {

@@ -398,7 +398,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     ];
     const started = (event: string) => (pid: number) => {
       running.get(step.id)!.pid = pid;
-      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent } : {}) });
+      emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent, model: step.model, thinking: step.thinking } : {}) });
     };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
     const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), "/dev/null", step.timeoutMs + 60_000, started("step_start"));
