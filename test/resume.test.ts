@@ -440,6 +440,26 @@ steps:
   assert.deepEqual(s.marks(), ["a"]);
 });
 
+test("a workflow file outside the repo is found by its path: resume works from a checkout at another depth, and refuses a changed file", T, () => {
+  const s = setup("name: unused\nsteps:\n  - id: a\n    run: \"true\"\n");
+  const file = join(tempDir(), "out.yaml");
+  writeFileSync(file, `name: out\nsteps:\n  - id: a\n    run: |\n      ${mark("a")}; ${FAIL}\n`);
+  const deep = join(tempDir(), "x", "y", "wt");
+  git(s.repo, "worktree", "add", "-q", "--detach", deep);
+  const first = potok(["run", file], { home: s.home, cwd: deep, env: s.env });
+  assert.equal(first.status, 1, first.stdout);
+  const id = idOf(first.stdout);
+  s.fix();
+  writeFileSync(file, `${readFileSync(file, "utf8")}# edited\n`);
+  const refused = s.p("resume", id);
+  assert.equal(refused.status, 2);
+  assert.equal(refused.stderr, `potok: ${file} changed since run ${id}; run it from the start\n`);
+  writeFileSync(file, readFileSync(file, "utf8").replace("# edited\n", ""));
+  const r = s.p("resume", id);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(s.marks(), ["a", "a"]);
+});
+
 test("--detach prints the run id and the resume goes on; busy and refusals print their reason", T, async () => {
   const s = setup(`name: dt\nsteps:\n  - id: a\n    run: |\n      ${HANG}\n      ${FAIL}\n`);
   const id = idOf(s.p("run", "wf.yaml").stdout);
