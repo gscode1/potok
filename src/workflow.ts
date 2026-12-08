@@ -84,7 +84,8 @@ export function loadWorkflow(file: string): Workflow {
   try {
     doc = parse(readFileSync(file, "utf8"), { uniqueKeys: true });
   } catch (err) {
-    throw new Invalid([(err as Error).message]);
+    const hint = (err as { code?: string }).code === "BLOCK_AS_IMPLICIT_KEY" ? "\n(a run, verify or prompt line with \": \"? write it as a block: run: |)" : "";
+    throw new Invalid([(err as Error).message.trimEnd() + hint]);
   }
   const errors: string[] = [];
   if (!isObject(doc)) throw new Invalid(["the file is not a YAML mapping"]);
@@ -134,7 +135,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
     const v = raw[k];
     if (v === undefined) return undefined;
     if (typeof v === "string" && v.trim()) return v;
-    err(`${k} must be non-empty text`);
+    err(`${k} must be ${k.endsWith("timeout") ? "a duration like 90s, 20m, 2h" : "non-empty text"}`);
     return undefined;
   };
   const isAgent = raw.agent !== undefined;
