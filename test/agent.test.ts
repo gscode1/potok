@@ -274,6 +274,12 @@ test("bad usage exits 2", T, async () => {
   }
 });
 
+test("opencode --thinking without --model is bad usage", T, async () => {
+  const r = await setup({}, "opencode").run("--thinking", "high");
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /^potok agent: --thinking: opencode needs a model, as thinking/);
+});
+
 test("claude --permission read: only read tools, no shell", T, async () => {
   const s = setup({ FAKE_STREAM: okStream });
   assert.equal((await s.run("--permission", "read")).code, 0);

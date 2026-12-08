@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
-import { duration, THINKING } from "./agent.ts";
+import { duration, OPENCODE_THINKING, THINKING } from "./agent.ts";
 import type { AgentName, Thinking } from "@gscode1/agent-adapters";
 import { agents, NO_READ, type Tools } from "./agents.ts";
 import { compileSchema } from "./output.ts";
@@ -153,6 +153,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
     }
   }
   if (raw.thinking !== undefined && !THINKING.includes(raw.thinking as Thinking)) err(`thinking must be one of: ${THINKING.join(", ")}`);
+  else if (raw.thinking !== undefined && agent === "opencode" && raw.model === undefined) err(`thinking: ${OPENCODE_THINKING}`);
   const permission = raw.permission ?? "edit";
   if (permission !== "edit" && permission !== "read") err("permission must be edit or read");
   else if (permission === "read" && agent && Object.hasOwn(NO_READ, agent)) err(`permission read: ${NO_READ[agent]}`);
