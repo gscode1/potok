@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.1 (2026-12-08)
+
+Fixes from a bug hunt.
+
+- A broken `.git`, or git missing, in a repository stops the run instead of treating the repo as a
+  plain folder with its own lock and history.
+- `potok list` prints paths that `potok run` takes from the current folder, also from a subfolder.
+- Output schemas compile without ajv's strict mode: annotations such as `example` are allowed and no
+  warnings reach stderr.
+- `potok validate` refuses a field of an agent step without `output_schema` (its output is text),
+  and `thinking` on an opencode step without `model` (it would be dropped).
+- A closed stdout (`potok run … | head`) no longer kills a run halfway.
+- `continue_on_error` also covers `internal` failures; every attempt and skipped step prints its
+  progress line.
+- Steps and potok's own git calls no longer inherit a git hook's `GIT_DIR`-style variables or an
+  outer run's `POTOK_*` values.
+- A state folder that cannot be created is a `potok:` line with exit 2, not a stack trace.
+- `potok agent`'s output is kept in the attempt's `agent.log`, and its last line explains an agent
+  step that ended without `result.json`; a model name starting with `-` works.
+
 ## 1.1.0 (2026-12-08)
 
 - potok runs outside a git repo: the current folder takes the repo's place (steps run there, runs
