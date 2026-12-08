@@ -200,6 +200,13 @@ steps:
   ]) assert.ok(e.some((l) => want.test(l)), `missing ${want} in:\n${e.join("\n")}`);
 });
 
+test("a valid 2020-12 schema with annotations compiles without warnings", T, () => {
+  const file = write("name: s\nsteps:\n  - id: a\n    run: echo\n    output_schema: { properties: { x: { type: string, example: y } } }\n");
+  const r = potok(["validate", file], { home: tempDir() });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+});
+
 test("thinking is low, medium or high", T, () => {
   assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: claude\n    thinking: max\n    prompt: x\n"), ["step a: thinking must be one of: low, medium, high"]);
 });
