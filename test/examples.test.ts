@@ -1,4 +1,4 @@
-// The example workflows that ship with SKILL.md are test cases (design.md, Next steps).
+// The example workflows that ship with skills/potok/SKILL.md are test cases (design.md, Next steps).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

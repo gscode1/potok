@@ -24,6 +24,22 @@ npm ci && npm run build && npm link
 potok --version
 ```
 
+### Install the skill
+
+The potok skill (`skills/potok/`: SKILL.md and the example workflows) teaches a coding agent to write, run and diagnose workflows. Installing it is up to you. With the [`skills`](https://github.com/vercel-labs/skills) CLI, for the agents you use:
+
+```
+npx skills add gscode1/potok@v1.1.2 -g -a claude-code -a codex -a pi -a opencode -a antigravity
+```
+
+Or copy the folder yourself into each agent's skills folder: `~/.claude/skills/` (Claude Code), `~/.agents/skills/` (codex, pi, opencode), `~/.gemini/config/skills/` (agy):
+
+```
+cp -R skills/potok ~/.claude/skills/potok
+```
+
+To read it without installing: `cat skills/potok/SKILL.md`.
+
 ## Quick start
 
 In a git repo, steps run at its root and runs are recorded per repo; in a plain folder, the folder takes that role (only `isolate: worktree` needs git). Keep your own workflows in `~/.potok/`: `potok list` shows the repo's `.potok/` and then `~/.potok/`, and `potok run ~/.potok/<name>.yaml` runs one against the repo or folder you are in.
@@ -65,7 +81,7 @@ potok agent --agent <name> --prompt-file <file> [options]   # one agent call, no
 
 ## Example
 
-`examples/fix_tests.yaml`: run the tests; if they fail, let claude fix the code until the tests pass (up to 3 attempts), then write a report.
+`skills/potok/examples/fix_tests.yaml`: run the tests; if they fail, let claude fix the code until the tests pass (up to 3 attempts), then write a report.
 
 ```yaml
 name: fix_tests
@@ -99,7 +115,7 @@ steps:
     run: jq -r .summary "$POTOK_STEP_FIX_OUTPUT" > "$POTOK_RUN_DIR/report.md"
 ```
 
-More in [`examples/`](examples/): `pr_review` (parallel read-only reviews), `release_notes`, `triage_issue`, `two_fixes` (competing fixes in worktrees).
+More in [`skills/potok/examples/`](skills/potok/examples/): `pr_review` (parallel read-only reviews), `release_notes`, `triage_issue`, `two_fixes` (competing fixes in worktrees).
 
 ## Agents
 
@@ -109,7 +125,7 @@ More in [`examples/`](examples/): `pr_review` (parallel read-only reviews), `rel
 | codex | yes | shell kept inside a read-only sandbox; writes fail |
 | agy | yes | not available |
 
-`read` limits the agent's tools; except for codex it is not a sandbox. Agents are not sandboxed in `edit` mode either. Read [Untrusted input in SKILL.md](SKILL.md#untrusted-input) before giving an agent text from outside contributors.
+`read` limits the agent's tools; except for codex it is not a sandbox. Agents are not sandboxed in `edit` mode either. Read [Untrusted input in SKILL.md](skills/potok/SKILL.md#untrusted-input) before giving an agent text from outside contributors.
 
 ## Run state
 
@@ -125,13 +141,13 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
   --setup 'npm ci' --timeout-ms 9000000 --kill-grace-ms 15000 --enabled
 ```
 
-Details (why `exec`, `--setup`, timeouts) are in [SKILL.md](SKILL.md#scheduling-with-pi-tick).
+Details (why `exec`, `--setup`, timeouts) are in [SKILL.md](skills/potok/SKILL.md#scheduling-with-pi-tick).
 
 ## Docs
 
-- [SKILL.md](SKILL.md): the full reference (step fields, templates, `if`, parallel steps, worktrees, resume, diagnosing failures). It is also what a coding agent reads to write and run workflows.
+- [skills/potok/SKILL.md](skills/potok/SKILL.md): the full reference (step fields, templates, `if`, parallel steps, worktrees, resume, diagnosing failures). It is also what a coding agent reads to write and run workflows.
 - [docs/design.md](docs/design.md): the design.
-- [examples/](examples/): sample workflows.
+- [skills/potok/examples/](skills/potok/examples/): sample workflows.
 
 ## Development
 
