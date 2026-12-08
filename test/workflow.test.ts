@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { holds, Invalid, loadWorkflow, render, type Values, worstCaseMs } from "../src/workflow.ts";
-import { example, potok, tempDir } from "./helpers.ts";
+import { example, gitRepo, potok, tempDir } from "./helpers.ts";
 
 const T = { timeout: 15_000 };
 
@@ -308,6 +308,21 @@ test("inputs named __proto__ and constructor are required like any other", T, ()
   const given = potok(["run", file, "--dry-run", "--input", "__proto__=x", "--input", "constructor=y"], { home: tempDir() });
   assert.equal(given.status, 0, given.stderr);
   assert.match(given.stdout, /\nx y\n$/);
+});
+
+test("a missing workflow file is named, with the .potok/ or ~/.potok/ file of that name to try", T, () => {
+  const [repo, home] = [gitRepo(), tempDir()];
+  mkdirSync(join(repo, ".potok"));
+  mkdirSync(join(repo, "sub"));
+  mkdirSync(join(home, ".potok"));
+  writeFileSync(join(repo, ".potok/demo.yaml"), "name: demo\nsteps:\n  - id: a\n    run: echo\n");
+  writeFileSync(join(home, ".potok/mine.yaml"), "name: mine\nsteps:\n  - id: a\n    run: echo\n");
+  const err = (...args: string[]) => potok(args, { home, cwd: join(repo, "sub") });
+  assert.deepEqual([err("run", "demo").status, err("run", "demo").stderr], [2, "potok: no workflow file demo; try: potok run ../.potok/demo.yaml\n"]);
+  assert.equal(err("run", "demo.yaml", "--dry-run").stderr, "potok: no workflow file demo.yaml; try: potok run ../.potok/demo.yaml\n");
+  assert.equal(err("run", "mine").stderr, "potok: no workflow file mine; try: potok run ~/.potok/mine.yaml\n");
+  assert.equal(err("run", "nope").stderr, "potok: no workflow file nope\n");
+  assert.deepEqual([err("validate", "nope").status, err("validate", "nope").stderr], [2, "potok: nope: no workflow file nope\n"]);
 });
 
 test("prompt_file is read relative to the workflow file", T, () => {
