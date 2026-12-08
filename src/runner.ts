@@ -97,8 +97,9 @@ function tail(file: string, bytes: number): string {
 const lastLine = (file: string) => tail(file, 4096).split("\n").at(-1)!.slice(-300);
 
 // `git -C <dir> <command> <subcommand> ...`. Not spawnSync: a large checkout must not hold up signal handling.
+// Hooks off: worktree add exits with a failing post-checkout hook's status (git-lfs, husky) though the worktree was made.
 const git = (args: string[]) => new Promise<void>((done, fail) =>
-  execFile("git", args, (err, _out, stderr) => (err ? fail(new Error(`git ${args[2]} ${args[3]} failed: ${stderr?.trim() || err.message}`)) : done())));
+  execFile("git", ["-c", "core.hooksPath=/dev/null", ...args], (err, _out, stderr) => (err ? fail(new Error(`git ${args[2]} ${args[3]} failed: ${stderr?.trim() || err.message}`)) : done())));
 
 const hashFile = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const headOf = (dir: string) => spawnSync("git", ["-C", dir, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8" }).stdout?.trim() || null;
