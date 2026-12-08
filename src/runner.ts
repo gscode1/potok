@@ -122,7 +122,7 @@ async function killLost(runDir: string): Promise<void> {
 // The steps and their prompts, with values of earlier steps left as <steps.x.output>. Touches no state.
 function dryRun(wf: Workflow, inputs: Record<string, string>): number {
   for (const s of wf.steps) {
-    const what = s.agent ? `agent ${s.agent}${s.model ? ` ${s.model}` : ""}, ${s.permission}` : "shell";
+    const what = s.agent ? `agent ${s.agent}${s.model ? ` ${s.model}` : ""}${s.thinking ? ` ${s.thinking}` : ""}, ${s.permission}` : "shell";
     const extra = [s.dependsOn && (s.dependsOn.length ? `after ${s.dependsOn.join(", ")}` : "at once"), s.if && `if ${s.if.ref} ${s.if.op} ${s.if.value}`, s.verify && `verify: ${s.verify}`, s.attempts > 1 && `attempts ${s.attempts}`, `timeout ${s.timeout}`];
     console.log(`--- ${s.n}. ${s.id} (${what}) · ${extra.filter(Boolean).join(" · ")}`);
     console.log((s.agent ? render(s.prompt!, { inputs, steps: {} }, (ref) => `<${ref}>`) : s.run!).trimEnd());
@@ -393,7 +393,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     const argv = [
       process.execPath, ...process.execArgv, process.argv[1]!, "agent", "--agent", step.agent!, "--prompt-file", join(adir, "prompt.md"),
       "--dir", adir, "--cwd", cwd, "--permission", step.permission, "--timeout", step.timeout,
-      ...(step.model ? ["--model", step.model] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
+      ...(step.model ? ["--model", step.model] : []), ...(step.thinking ? ["--thinking", step.thinking] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
       ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
     ];
     const started = (event: string) => (pid: number) => {

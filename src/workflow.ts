@@ -2,8 +2,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
-import { duration } from "./agent.ts";
-import type { AgentName } from "@gscode1/agent-adapters";
+import { duration, THINKING } from "./agent.ts";
+import type { AgentName, Thinking } from "@gscode1/agent-adapters";
 import { agents, NO_READ, type Tools } from "./agents.ts";
 import { compileSchema } from "./output.ts";
 
@@ -20,6 +20,7 @@ export interface Step {
   agent?: AgentName;
   prompt?: string; // prompt_file is read at load time
   model?: string;
+  thinking?: Thinking;
   cwd?: string;
   permission: Tools;
   schema?: Record<string, unknown>;
@@ -57,8 +58,8 @@ export interface Values {
 
 const NAME = /^[a-z0-9_]+$/;
 const WORKFLOW_KEYS = ["name", "description", "inputs", "steps"];
-const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error", "depends_on", "isolate"];
-const AGENT_ONLY = ["prompt", "prompt_file", "model", "permission", "verify", "idle_timeout"];
+const STEP_KEYS = ["id", "run", "agent", "prompt", "prompt_file", "model", "thinking", "cwd", "permission", "output_schema", "verify", "attempts", "if", "timeout", "idle_timeout", "continue_on_error", "depends_on", "isolate"];
+const AGENT_ONLY = ["prompt", "prompt_file", "model", "thinking", "permission", "verify", "idle_timeout"];
 // Only `{{ inputs.… }}` and `{{ steps.… }}` are templates: Go's `{{ .Foo }}` or Jinja's `{{ x }}` stay as written.
 const TEMPLATE = /\{\{\s*((?:inputs|steps)\.[\w.-]+)\s*\}\}/g;
 const COND = /^\s*([\w.-]+)\s*(==|!=)\s*(.*?)\s*$/;
@@ -151,6 +152,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
       err(`prompt_file: ${(e as Error).message}`);
     }
   }
+  if (raw.thinking !== undefined && !THINKING.includes(raw.thinking as Thinking)) err(`thinking must be one of: ${THINKING.join(", ")}`);
   const permission = raw.permission ?? "edit";
   if (permission !== "edit" && permission !== "read") err("permission must be edit or read");
   else if (permission === "read" && agent && Object.hasOwn(NO_READ, agent)) err(`permission read: ${NO_READ[agent]}`);
@@ -187,7 +189,7 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
     else err(`if must be "<ref> == <value>" or "<ref> != <value>", not "${ifText}"`);
   }
   return {
-    n, id, run: text("run"), agent: agent as AgentName | undefined, prompt, model: text("model"), cwd: text("cwd"),
+    n, id, run: text("run"), agent: agent as AgentName | undefined, prompt, model: text("model"), thinking: raw.thinking as Thinking | undefined, cwd: text("cwd"),
     permission: permission as Tools, schema: isObject(schema) ? schema : undefined, verify: text("verify"),
     attempts: attempts as number, if: cond, timeout, timeoutMs, idleTimeout, continueOnError: raw.continue_on_error === true,
     dependsOn: isIds ? deps : undefined, ancestors: new Set(), isolate: raw.isolate === "worktree",

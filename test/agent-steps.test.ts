@@ -21,10 +21,10 @@ function setup(yaml: string, env: Record<string, string> = {}) {
   const repo = gitRepo();
   const home = tempDir("potok-home-");
   writeFileSync(join(repo, "wf.yaml"), yaml);
-  const files = { pids: join(home, "pids.json"), stdin: join(home, "stdin.txt"), pidFile: join(home, "pid") };
+  const files = { pids: join(home, "pids.json"), stdin: join(home, "stdin.txt"), argv: join(home, "argv.json"), pidFile: join(home, "pid") };
   return {
     repo, home, files,
-    env: { POTOK_CLAUDE_BIN: fixture("fake-agent.mjs"), FAKE_STREAM: fixture("claude-ok.jsonl"), FAKE_PIDS: files.pids, FAKE_STDIN: files.stdin, PIDFILE: files.pidFile, ...env },
+    env: { POTOK_CLAUDE_BIN: fixture("fake-agent.mjs"), FAKE_STREAM: fixture("claude-ok.jsonl"), FAKE_PIDS: files.pids, FAKE_STDIN: files.stdin, FAKE_ARGV: files.argv, PIDFILE: files.pidFile, ...env },
   };
 }
 
@@ -67,6 +67,7 @@ steps:
   - id: b
     agent: claude
     model: haiku
+    thinking: medium
     permission: read
     prompt: "Say {{steps.a.output.word}} to {{inputs.who}}; files in {{steps.a.dir}}. Keep {{ .Go }}."
   - id: c
@@ -81,6 +82,8 @@ steps:
   const want = `Say kiwi to world; files in ${join(dir, "steps/01-a")}. Keep {{ .Go }}.`;
   assert.equal(readFileSync(join(dir, "steps/02-b/prompt.md"), "utf8"), want);
   assert.equal(readFileSync(s.files.stdin, "utf8"), want);
+  const argv = JSON.parse(readFileSync(s.files.argv, "utf8")) as string[];
+  assert.equal(argv[argv.indexOf("--effort") + 1], "medium");
   assert.equal(JSON.parse(readFileSync(join(dir, "steps/03-c/output.json"), "utf8")), "done");
   assert.deepEqual(readdirSync(join(dir, "steps/02-b/attempt-1")).sort(), ["out.jsonl", "output.json", "prompt.md", "result.json"]);
   const end = events(s).find((e) => e.type === "step_end" && e.step === "b")!;
