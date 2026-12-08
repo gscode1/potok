@@ -4,7 +4,7 @@ Dec 7, 2026
 
 ## Summary
 
-Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,700 lines (tests not counted; the shared agent package not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
+Build `potok` (Polish for "stream"), a TypeScript CLI capped at about 1,750 lines (tests not counted; the shared agent package not counted), in two layers. `potok agent` runs one coding-agent call reliably. A thin runner on top runs YAML workflows of shell and agent steps, one after another or side by side.
 
 - **Goal:** workflows that a coding agent can write on request, and that run when you or an agent start them, or on a schedule through pi-tick, and that can be diagnosed when they fail.
 - **Two ways to run, equally supported:** any coding agent (via SKILL.md: `potok list`, `potok run --detach`, `potok show`), and pi-tick on a schedule.
@@ -87,7 +87,7 @@ Agents are not sandboxed, except codex in read mode; agy hooks run in every call
 
 ## Layer 2: the runner
 
-A workflow is one YAML file, by convention `.potok/<name>.yaml` in the repo, holding steps that are each a shell command or an agent call. Steps run one after another, in file order, unless `depends_on` lets them run side by side. Values move through files and environment variables, never pasted into a shell command.
+A workflow is one YAML file, by convention `.potok/<name>.yaml` in the repo (or in `~/.potok/` for the user's own, run by path against the repo or folder it is run in), holding steps that are each a shell command or an agent call. Steps run one after another, in file order, unless `depends_on` lets them run side by side. Values move through files and environment variables, never pasted into a shell command.
 
 ### Example
 
@@ -201,7 +201,7 @@ Every way a run can end leaves a record and a summary line, and no run is silent
 
 `potok run` starts from the start, and pi-tick does that on its next fire. `potok resume <run-id> [--detach]` continues a `failed`, `ok_with_errors` or `lost` run under the same run id, appending to its `events.jsonl`, and keeps the ok steps the failure did not feed. It is for causes that outlast a run and need a person in between: an expired token, a bug in a later step fixed by a commit, a rate limit lasting hours, a runner killed at its last step by pi-tick's timeout or lost to sleep. A blip that passes within minutes is what `attempts` are for.
 
-- **Refusals** (exit 2, nothing appended): an unknown run id or a run of another repository; a run that ended `ok`; a run recorded before resume existed. A workflow file whose bytes differ from the run's (`run_start.file_hash`, a SHA-256), found by its path relative to the repo root in the current checkout, or by its recorded absolute path if it lies outside the repo: `<file> changed since run <id>; run it from the start`. Prompt files are read again. A `HEAD` that does not contain the run's last recorded HEAD (`git merge-base --is-ancestor`): the `head` of the run's last `run_end`, if its latest session ended, else that of its last `run_start` or `run_resume`. Kept steps may have committed in the checkout, so a commit on top, such as the `tick/<job>/<run>` branch, is fine and a reset is not. Inputs come from `run_start`; `--input` is bad usage. A run of the workflow in progress is `busy` (75).
+- **Refusals** (exit 2, nothing appended): an unknown run id or a run of another repository or folder; a run that ended `ok`; a run recorded before resume existed. A workflow file whose bytes differ from the run's (`run_start.file_hash`, a SHA-256), found by its path relative to the repo root in the current checkout, or by its recorded absolute path if it lies outside the repo: `<file> changed since run <id>; run it from the start`. Prompt files are read again. A `HEAD` that does not contain the run's last recorded HEAD (`git merge-base --is-ancestor`): the `head` of the run's last `run_end`, if its latest session ended, else that of its last `run_start` or `run_resume`. Kept steps may have committed in the checkout, so a commit on top, such as the `tick/<job>/<run>` branch, is fine and a reset is not. Inputs come from `run_start`; `--input` is bad usage. A run of the workflow in progress is `busy` (75).
 - **Order.** Take the workflow's lock, kill the run's orphans as for a lost run, then read the events and decide. `--detach` runs the same checks before it starts the runner, so it prints the reason it refuses, and prints `potok: <name> resumed run <id>` once the `run_resume` is written.
 - **Kept steps.** A step is kept if its last `step_end` is `ok`, or skipped by its `if`, and comes after its last `step_start` and after the last `run_resume` that listed it to rerun. An ok step whose `output.json` is gone is not kept, nor an isolated one whose `wt/` is gone (an `ok_with_errors` run removed it). Kept steps keep their values, and `if` skips stay skipped.
 - **Rerun steps.** Every other step (failed, killed, lost, skipped after a failure, not started), and every step that depends on one of them, directly or through another; in a serial file the first such step and all after it. Attempts are numbered on from the highest recorded, ended or not, with a fresh budget (`attempt 3/4`); the first resumed attempt gets the plain prompt. A step reuses its folder. An isolated step gets a fresh worktree at the resume's HEAD, so a fix committed since reaches it: potok removes the old one (a failure ignored), deletes `wt/` and runs `git worktree prune` first; the old commit stays in its `step_end`. A kept isolated step's worktree is reused and removed after an ok resume.
@@ -216,7 +216,7 @@ State lives outside the repo, so it is never committed and survives pi-tick remo
 ~/.local/state/potok/<repo>-<hash>/<name>/<run-id>/
 ```
 
-- `<repo>` is the main checkout's folder name and `<hash>` the first 6 hex characters of a SHA-256 of its path, both from `git rev-parse --path-format=absolute --git-common-dir`. This gives the same answer inside a pi-tick worktree, and two repos named `app` stay apart. Outside a git repository `potok run` exits 2.
+- `<repo>` is the main checkout's folder name and `<hash>` the first 6 hex characters of a SHA-256 of its path, both from `git rev-parse --path-format=absolute --git-common-dir`. This gives the same answer inside a pi-tick worktree, and two repos named `app` stay apart. Outside a git repository the current folder takes the repo's place: steps run there, `<repo>-<hash>` comes from its path, and the recorded `head` is null, so resume skips its HEAD check. A workflow with an `isolate: worktree` step is refused there (exit 2). Only git's own "not a git repository (or any of the parent directories)" means a plain folder; any other git error (a broken `.git`, dubious ownership) exits 2, so a repo never gets a second key, lock and history. A subfolder is a folder of its own, and a home folder that is a git repo makes every folder under it part of that repo.
 - `<run-id>` is `YYYYMMDD-HHMMSS-xxxx` in local time with 4 random hex characters. `potok show <run-id>` finds a run by its id alone.
 - Folders are created with mode 0700. Runs are never pruned in v1.
 
@@ -278,7 +278,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 
 | Command | Does | Exit code |
 | --- | --- | --- |
-| `potok list` | Workflows in `.potok/` with their description and last run status | 0 |
+| `potok list` | Workflows in the repo's (or folder's) `.potok/`, then in `~/.potok/`, with their description and last run status here; a user workflow with the name of a repo one shares its lock and history | 0 |
 | `potok validate <file>` | Errors, warnings, and the worst-case duration (timeouts × attempts, verify included; bounded for 4 slots with parallel steps) | 0 valid, 2 invalid |
 | `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps (with `after a, b` for an explicit `depends_on`) and rendered prompts, with values of earlier steps shown as `<steps.x.output>`, and touches no state; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
 | `potok resume <run-id> [--detach]` | Continues a failed, `ok_with_errors` or lost run under the same id: reruns its failed steps and what depends on them (see Reruns) | as `run`; 2 also when refused |
@@ -337,14 +337,14 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 | `list`, `validate`, `run [--dry-run] [--detach]`, `resume [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
 | npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
 
-Size: about 1,700 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters, then raised to about 2,000 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then lowered to about 1,700 on 2026-12-07 when the adapters moved to `@gscode1/agent-adapters`: 1,982 lines before, 1,691 after; the pinned package does not count). `potok agent` was built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
+Size: about 1,750 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters, then raised to about 2,000 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then lowered to about 1,700 on 2026-12-07 when the adapters moved to `@gscode1/agent-adapters`: 1,982 lines before, 1,691 after; the pinned package does not count; then raised to about 1,750 by the operator on 2026-12-08 for runs outside git and `~/.potok/`). `potok agent` was built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.
 
 ### Risks
 
 | Risk | Mitigation |
 | --- | --- |
 | Success detection, re-ask or tree kill fail under launchd in a pi-tick worktree (PATH, login, detached HEAD) | Next step 1 tests exactly this before the runner exists |
-| The runner grows into another taskflow | Cap at about 1,700 lines; every new field needs a real workflow that cannot be written without it |
+| The runner grows into another taskflow | Cap at about 1,750 lines; every new field needs a real workflow that cannot be written without it |
 | Agent CLIs change their output | Adapters decide success from the final event and are tested against recorded streams; the shared package fixes it once for all tools, against its recorded corpus |
 | `potok` or agents not on `PATH` under launchd | `spawn_error` in the summary; `pi-tick doctor` does not check that `potok` is on `PATH`, so step 1 covers it |
 | A detached run dies with its agent's session | It is a separate process group and outlives the agent's shell; `potok show` reports `lost` if it dies |

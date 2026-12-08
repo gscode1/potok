@@ -123,6 +123,21 @@ test("several steps running, then lost; the failed step is the one run_end names
   assert.equal(json("20260101-000000-0004").failed_step, "b"); // runs before run_end had a step: the last failed
 });
 
+test("list shows the repo's workflows, then the user's in ~/.potok; outside git only the user's", T, () => {
+  const s = setup();
+  mkdirSync(join(s.home, ".potok"));
+  writeFileSync(join(s.home, ".potok/mine.yaml"), "name: mine\ndescription: Shared.\nsteps:\n  - id: a\n    run: pwd > where\n");
+  assert.match(s.p("list").stdout, /\ndemo {2}\.potok\/demo\.yaml {2}never run {2}Says hello, then asks claude\.\nmine {2}~\/\.potok\/mine\.yaml {2}never run {2}Shared\.\n$/);
+  // A user workflow acts on the repo it is run in, and its last run shows there.
+  assert.equal(s.p("run", join(s.home, ".potok/mine.yaml")).status, 0);
+  assert.equal(readFileSync(join(s.repo, "where"), "utf8").trim(), s.repo);
+  assert.match(s.p("list").stdout, /\nmine {2}~\/\.potok\/mine\.yaml {2}ok \d{8}-\d{6}-[0-9a-f]{4} {2}Shared\.\n$/);
+  const outside = tempDir();
+  assert.equal(potok(["list"], { home: s.home, cwd: outside }).stdout, "mine  ~/.potok/mine.yaml  never run  Shared.\n");
+  // In the home folder its .potok is listed once.
+  assert.equal(potok(["list"], { home: s.home, cwd: s.home }).stdout, "mine  .potok/mine.yaml  never run  Shared.\n");
+});
+
 test("show lists the run's inputs", T, () => {
   const s = setup();
   writeFileSync(join(s.repo, ".potok/in.yaml"), "name: in\ninputs:\n  suite: { default: basic }\nsteps:\n  - id: t\n    run: exit 1\n");

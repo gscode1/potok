@@ -2,7 +2,7 @@
 
 ## Project
 
-potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo) of *steps*, each a shell command or an *agent call*. Steps run one after another unless `depends_on` lets them run side by side (up to 4), optionally each in its own git worktree (`isolate: worktree`). Two layers: `potok agent` runs one headless coding-agent call (claude, pi, codex, agy, opencode) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
+potok: an agent-agnostic workflow runner. A *workflow* is one YAML file (by convention `.potok/<name>.yaml` in a repo, or in `~/.potok/` for the user's own; a plain folder works too, without `isolate: worktree`) of *steps*, each a shell command or an *agent call*. Steps run one after another unless `depends_on` lets them run side by side (up to 4), optionally each in its own git worktree (`isolate: worktree`). Two layers: `potok agent` runs one headless coding-agent call (claude, pi, codex, agy, opencode) and reports honestly whether it worked; the *runner* runs workflows on top of it. Workflows are started by any coding agent (through SKILL.md) or on a schedule by pi-tick (`--agent command`). There is no scheduler, daemon or database; run state is plain files in `~/.local/state/potok/`. Stack: TypeScript (Node). License: MIT. npm package: `@gscode1/potok`; the later Pi extension is `pi-potok`.
 
 Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`, `list`, `log`, `show`, `validate`), SKILL.md, parallel steps (`depends_on`) and `isolate: worktree` work, with the claude, pi, codex, agy and opencode adapters from `@gscode1/agent-adapters`. `docs/design.md` is the one design page; read it first. This repo file is canonical; the original Claude Doc is no longer updated. Use the design page's terms in code (workflow, step, run, attempt, verify, agent call, run folder, events, summary line, adapter). Do not invent synonyms.
 
@@ -10,7 +10,7 @@ Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`,
 
 ## Keep it small
 
-- Size budget: about 1,700 lines of source, tests not counted (`docs/design.md`, Scope, risks and next steps > Version 1): the 2,000 of 2026-12-07 minus what moved to `@gscode1/agent-adapters` (1,982 lines before, 1,691 after); the pinned package does not count. Exceeding it needs an explicit operator decision.
+- Size budget: about 1,750 lines of source, tests not counted (`docs/design.md`, Scope, risks and next steps > Version 1): the 2,000 of 2026-12-07 minus what moved to `@gscode1/agent-adapters` (1,982 lines before, 1,691 after), raised to about 1,750 on 2026-12-08 for runs outside git and `~/.potok/`; the pinned package does not count. Exceeding it needs an explicit operator decision.
 - Every new workflow field, command, error kind or state needs a real workflow that cannot be written without it. Before adding one, ask whether a sentence in SKILL.md would do.
 - One design page. No separate decision log, no multi-round adversarial reviews.
 - No abstraction with only one implementation. Agent adapters are a plain table, one entry per agent.

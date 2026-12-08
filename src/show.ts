@@ -1,5 +1,6 @@
 // `potok list`, `log` and `show`: everything read back from run folders (design.md, Observability).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { AgentName } from "@gscode1/agent-adapters";
@@ -95,13 +96,17 @@ export function showCommand(cmd: "list" | "log" | "show", args: string[]): numbe
       }
       return 0;
     }
-    for (const f of ls(join(repo.root, ".potok"), true).filter((f) => f.endsWith(".yaml")).sort()) {
-      try {
-        const wf = loadWorkflow(join(repo.root, ".potok", f));
-        const last = runsOf(join(repoDir, wf.name))[0];
-        say(`${wf.name}  .potok/${f}  ${last ? `${readRun(join(repoDir, wf.name, last)).status} ${last}` : "never run"}  ${wf.description}`.trimEnd());
-      } catch (err) {
-        say(`.potok/${f}  invalid: ${(err as Error).message.split("\n")[0]}`);
+    // The repo's (or folder's) workflows, then the user's, run by path against the current repo or folder.
+    const user = join(homedir(), ".potok");
+    for (const [dir, label] of [[join(repo.root, ".potok"), ".potok"], ...(join(repo.root, ".potok") === user ? [] : [[user, "~/.potok"]])] as const) {
+      for (const f of ls(dir, true).filter((f) => f.endsWith(".yaml")).sort()) {
+        try {
+          const wf = loadWorkflow(join(dir, f));
+          const last = runsOf(join(repoDir, wf.name))[0];
+          say(`${wf.name}  ${label}/${f}  ${last ? `${readRun(join(repoDir, wf.name, last)).status} ${last}` : "never run"}  ${wf.description}`.trimEnd());
+        } catch (err) {
+          say(`${label}/${f}  invalid: ${(err as Error).message.split("\n")[0]}`);
+        }
       }
     }
     return 0;

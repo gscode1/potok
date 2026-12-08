@@ -1,5 +1,5 @@
 // Run state outside the repo: folders, events and the workflow lock (design.md, Run state, Reliability).
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -9,23 +9,24 @@ export const stateRoot = () => join(homedir(), ".local", "state", "potok");
 
 export interface Repo {
   root: string; // this checkout's top folder: steps run here
-  key: string; // <repo>-<hash> of the main checkout, the same from any worktree
+  key: string; // <repo>-<hash> of the main checkout, the same from any worktree; outside git, of the folder
   head: string | null;
+  git: boolean;
 }
 
 export function findRepo(cwd: string): Repo {
-  let root: string;
-  let common: string;
-  try {
-    const out = execFileSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    [root, common] = out.trim().split("\n") as [string, string];
-  } catch {
-    throw new Error(`${cwd} is not in a git repository`);
-  }
+  const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  const keyOf = (dir: string) => `${basename(dir) || "root"}-${createHash("sha256").update(dir).digest("hex").slice(0, 6)}`;
+  // Outside git the folder is the root. Any other git failure (dubious ownership, a broken .git) must not
+  // quietly give a repo a second key, and with it a second lock and history.
+  const noGit = (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"; // without git there is no repository either
+  if (noGit || (r.status !== 0 && /not a git repository \(or any/.test(r.stderr ?? ""))) return { root: cwd, key: keyOf(cwd), head: null, git: false };
+  if (r.status !== 0) throw new Error(`git: ${(r.stderr || r.error?.message || "failed").trim()}`);
+  const [root, common] = r.stdout.trim().split("\n") as [string, string];
   const main = basename(common) === ".git" ? dirname(common) : common;
   // null in a repository without commits
   const head = spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd, encoding: "utf8" }).stdout.trim() || null;
-  return { root, key: `${basename(main)}-${createHash("sha256").update(main).digest("hex").slice(0, 6)}`, head };
+  return { root, key: keyOf(main), head, git: true };
 }
 
 export interface Event {

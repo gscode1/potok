@@ -5,14 +5,14 @@ description: Write, validate, run, schedule and diagnose potok workflows, YAML f
 
 # potok workflows
 
-A workflow is one YAML file, `.potok/<name>.yaml` in the repo, committed. Its steps are shell commands or agent calls and run one after another, in file order, unless `depends_on` lets them run side by side. Run state lives outside the repo in `~/.local/state/potok/`.
+A workflow is one YAML file, `.potok/<name>.yaml` in the repo, committed. Its steps are shell commands or agent calls and run one after another, in file order, unless `depends_on` lets them run side by side. Outside a git repo the current folder takes the repo's place (no `isolate: worktree` there). Shared workflows of the user live in `~/.potok/` and run by path (`potok run ~/.potok/<name>.yaml`) against the repo or folder you are in; give them names no repo workflow uses, since a shared name shares the lock and history. Run state lives outside the repo in `~/.local/state/potok/`.
 
 Use potok when a job has several steps, needs an agent's success checked honestly (exit codes lie), should retry an agent behind a test, or runs on a schedule. A single command or a single agent call needs no workflow.
 
 ## Commands
 
 ```
-potok list                              # workflows in .potok/, description, last run
+potok list                              # workflows in .potok/ and ~/.potok/, description, last run
 potok validate <file>                   # errors, warnings, worst-case duration; exit 2 if invalid
 potok run <file> [--input k=v]... [--dry-run] [--detach]
 potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
