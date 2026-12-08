@@ -200,8 +200,8 @@ function loadStep(raw: unknown, n: number, base: string, errors: string[]): Step
 // References may only point at inputs and at steps this one waits for: any other step
 // may or may not have ended by then (design.md, Passing values).
 function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors: string[]): void {
-  const check = (ref: string, where: string, parts: string[]) => {
-    const at = `step ${step.id}: ${where} ${ref}`;
+  const check = (ref: string, where: string, parts: string[], name = ref) => {
+    const at = `step ${step.id}: ${where} ${name}`;
     const [head, id, part, field, ...rest] = ref.split(".");
     if (head === "inputs" && id && part === undefined) {
       if (!Object.hasOwn(inputs, id)) errors.push(`${at}: no input ${id}`);
@@ -221,6 +221,11 @@ function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors
     }
   };
   for (const [, ref] of (step.prompt ?? "").matchAll(TEMPLATE)) check(ref!, "prompt", ["output", "output.<field>", "dir"]);
+  // Shell text gets values from the environment only: inputs.x is $POTOK_INPUT_X, steps.a.output.f is in $POTOK_STEP_A_OUTPUT.
+  for (const where of ["run", "verify"] as const) {
+    for (const [, ref] of (step[where] ?? "").matchAll(TEMPLATE)) errors.push(`step ${step.id}: ${where}: shell text is not templated; use $POTOK_${ref!.replace(/s\./, "_").split(".").slice(0, 2).join("_").toUpperCase()}`);
+    for (const [name, id, part] of (step[where] ?? "").matchAll(/\bPOTOK_STEP_([A-Z0-9_]+)_(STATUS|OUTPUT|DIR)\b/g)) check(`steps.${id!.toLowerCase()}.${part!.toLowerCase()}`, where, ["status", "output", "dir"], `$${name}`);
+  }
   if (step.if) {
     check(step.if.ref, "if", ["status", "output.<field>"]);
     if (/^steps\.[^.]+\.status$/.test(step.if.ref) && !["ok", "failed", "skipped"].includes(step.if.value)) {

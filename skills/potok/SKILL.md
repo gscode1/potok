@@ -93,7 +93,7 @@ A block of several commands fails only if its last one does: start it with `set 
 
 ### Passing values
 
-Shell steps never see `{{…}}`; they read environment variables, usually with `jq`:
+Shell steps never see `{{…}}` (`validate` refuses it in `run` and `verify`); they read environment variables, usually with `jq`:
 
 - `$POTOK_STEP_DIR` (this step's folder) and `$POTOK_RUN_DIR` (the run's): write files there for later steps.
 - `$POTOK_OUTPUT`: write this step's JSON output to it. Nothing written means output `null`.
@@ -124,7 +124,7 @@ A step without `depends_on` waits for every step above it. `depends_on` lists on
     permission: read
 ```
 
-- References and `$POTOK_STEP_<ID>_*` work only for steps this one depends on, directly or through another; `validate` checks references.
+- References and `$POTOK_STEP_<ID>_*` work only for steps this one depends on, directly or through another; `validate` checks both.
 - A failure starts nothing new (no new step, no next attempt); running steps finish, the rest are skipped.
 - Side by side steps share one checkout. Do not run two steps that edit (shell steps or `permission: edit` agents) side by side; `validate` warns. Make one depend on the other, or give each `isolate: worktree`.
 
