@@ -26,6 +26,8 @@ potok --version
 
 ## Quick start
 
+potok runs inside a git repo: steps run at its root and runs are recorded per repo. `potok list` shows the repo's `.potok/` folder, but `potok run` takes any path, so a workflow kept elsewhere runs against whichever repo you are in.
+
 In a git repo, write `.potok/hello.yaml`:
 
 ```yaml
