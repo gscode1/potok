@@ -40,7 +40,7 @@ Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`,
 
 - Strict TypeScript, no `any`. Small modules. Match the existing style. Comments explain why, not what.
 - Decide agent success from the agent's final event, never from its exit code alone.
-- If code and `docs/design.md` disagree, fix one of them in the same PR. The same for SKILL.md.
+- If code and `docs/design.md` disagree, fix one of them in the same PR. The same for `skills/potok/SKILL.md`.
 - Never delete or skip a failing test to get green.
 
 ## Secrets

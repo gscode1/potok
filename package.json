@@ -10,7 +10,7 @@
   "files": [
     "dist",
     "examples",
-    "SKILL.md"
+    "skills"
   ],
   "engines": {
     "node": ">=24"

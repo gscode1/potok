@@ -299,7 +299,7 @@ Agents and pi-tick start workflows the same way, through the `potok` CLI.
 
 ### From any coding agent
 
-A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `SKILL.md` and `examples/` sit at the package root, so the installed package folder is the skill folder (for Claude Code, a link to it in `~/.claude/skills/potok`).
+A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `skills/potok/` holds SKILL.md and `examples/`, the skill folder alone, so `npx skills add gscode1/potok` copies just that and a pi package install finds it in `skills/`. Installing it is the user's choice (README); potok has no command for it.
 
 - **"Create a workflow that …":** write `.potok/<name>.yaml` with a `description`, run `potok validate` and `potok run --dry-run`, then one real run.
 - **"Run the fix_tests workflow" (now or from time to time):** `potok list` to find it, `potok run .potok/<name>.yaml --detach`, then `potok show <run-id> --json` until it ends, and reply with the summary line. On `busy`, report the run already in progress.
@@ -355,7 +355,7 @@ Size: about 1,750 lines, tests not counted (raised from 1,500 to 1,600 by the op
 - [x] Spike: `potok agent` with claude only, scheduled as a pi-tick command job; let it fail once and `pi-tick kill` it once mid-run
 - [x] `potok agent` complete: claude and pi, schema check, tool-less re-ask, transcript, `killTree`, tests on recorded streams
 - [x] Runner: steps in order, values, `if`, `verify`, attempts, run state, lock, lost detection, summary line, `list`, `validate`, `run --detach`, `show`, `log`
-- [x] SKILL.md, with the example workflows in `examples/` as test cases
+- [x] SKILL.md, with the example workflows in `skills/potok/examples/` as test cases
 - [x] Real use: one nightly workflow through pi-tick and one started by an agent, each failing once and diagnosed from the summary
 - [x] v1.1: `depends_on` and parallel steps
 - [x] v1.1: `isolate: worktree`
