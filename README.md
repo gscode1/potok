@@ -29,7 +29,7 @@ potok --version
 The potok skill (`skills/potok/`: SKILL.md and the example workflows) teaches a coding agent to write, run and diagnose workflows. Installing it is up to you. With the [`skills`](https://github.com/vercel-labs/skills) CLI, for the agents you use:
 
 ```
-npx skills add gscode1/potok@v1.1.3 -g -a claude-code -a codex -a pi -a opencode -a antigravity
+npx skills add gscode1/potok@v1.2.0 -g -a claude-code -a codex -a pi -a opencode -a antigravity
 ```
 
 Or copy the folder yourself into each agent's skills folder: `~/.claude/skills/` (Claude Code), `~/.agents/skills/` (codex, pi, opencode), `~/.gemini/config/skills/` (agy):

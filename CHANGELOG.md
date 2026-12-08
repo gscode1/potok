@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.0 (2026-12-08)
+
+Improvements from a project review.
+
+- `potok show` without a run id shows the newest run here.
+- `--help` or `-h` anywhere, or `potok help`, prints the usage; `potok skill` alone prints its usage.
+- `potok run <name>` for a missing file names it and suggests `.potok/<name>.yaml` or
+  `~/.potok/<name>.yaml` when one exists.
+- `potok validate` refuses `{{…}}` in `run` and `verify` (shell text is not templated; it names the
+  `$POTOK_…` variable to use) and `$POTOK_STEP_<ID>_*` of a step that is missing or not a dependency.
+- A numeric `timeout` asks for a duration like `20m`; a YAML error from `: ` in a plain line
+  suggests a block (`run: |`).
+- Isolated steps' worktrees are added quietly and with repository hooks off, so a failing `post-checkout` hook
+  (git-lfs, husky) no longer fails the step, and a failed add shows git's error.
+- Running steps are killed even when the run's events cannot be written (a full disk).
+- A `run:` too large to start fails `spawn_error`, not `internal`; shell steps and agent calls
+  share one process runner.
+- The package is built from a clean `dist/` when packed; CI checks the pack.
+- SKILL.md: poll a detached run with `potok show <id> | head -1`; write `run`, `verify` and
+  `prompt` as blocks; a Composing section. A sample ntfy `--on-complete` hook ships in
+  `skills/potok/examples/notify-ntfy.sh`.
+
 ## 1.1.3 (2026-12-08)
 
 - `potok skill show` prints the skill (`skills/potok/SKILL.md`) shipped with potok.
