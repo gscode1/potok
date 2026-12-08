@@ -404,6 +404,15 @@ test("a run from a git hook ignores the hook's GIT_DIR and GIT_INDEX_FILE", T, (
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
+// git-lfs and husky install one; git worktree add exits with its status though the worktree was made.
+test("a failing post-checkout hook does not fail an isolated step", T, () => {
+  const s = setup(`name: hook\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n`);
+  commitAll(s.repo);
+  writeFileSync(join(s.repo, ".git/hooks/post-checkout"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
 test("at most 4 steps run at a time, started in file order", T, () => {
   const ids = ["s1", "s2", "s3", "s4", "s5", "s6"];
   const s = setup(`name: four\nsteps:\n${ids.map((id) => `  - id: ${id}\n    depends_on: []\n    run: "true"\n`).join("")}`);
