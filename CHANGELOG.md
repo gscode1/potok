@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 (2026-12-08)
+
+- `potok skill show` prints the skill (`skills/potok/SKILL.md`) shipped with potok.
+
 ## 1.1.2 (2026-12-08)
 
 - The skill moves to `skills/potok/` (SKILL.md and the example workflows), so
