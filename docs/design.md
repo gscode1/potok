@@ -255,7 +255,7 @@ Each line of `events.jsonl` is `{"v": 1, "t": "<ISO time>", "type": ..., ...}`:
 | --- | --- |
 | `run_start` | `workflow`, `file`, `file_hash` (SHA-256 of the file), `inputs`, `repo`, `cwd`, `head`, `pid`, `pid_start`, `potok_version` |
 | `run_resume` | `repo`, `cwd`, `head`, `pid`, `pid_start`, `potok_version`, `rerun` (the step ids it reruns) |
-| `step_start` | `step`, `attempt`, `pid`, `pid_start`, and `agent` for agent steps |
+| `step_start` | `step`, `attempt`, `pid`, `pid_start`, and `agent`, `model` and `thinking` (those given) for agent steps |
 | `verify_start` | `step`, `attempt`, `pid`, `pid_start` |
 | `verify` | `step`, `attempt`, `exit`, `ms` |
 | `reask` | `step`, `attempt`, `ok` |
