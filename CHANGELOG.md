@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 (2026-12-08)
+
+- The skill moves to `skills/potok/` (SKILL.md and the example workflows), so
+  `npx skills add gscode1/potok` copies only the skill, and a pi package install finds it.
+- README: how to install the skill for each agent, or read it without installing.
+
 ## 1.1.1 (2026-12-08)
 
 Fixes from a bug hunt.
