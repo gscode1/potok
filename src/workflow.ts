@@ -1,11 +1,13 @@
 // A workflow file: loading, checks, `if` and prompt templates (design.md, Layer 2).
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { duration, OPENCODE_THINKING, THINKING } from "./agent.ts";
 import type { AgentName, Thinking } from "@gscode1/agent-adapters";
 import { agents, NO_READ, type Tools } from "./agents.ts";
 import { compileSchema } from "./output.ts";
+import { findRepo } from "./state.ts";
 
 export interface Cond {
   ref: string;
@@ -79,6 +81,9 @@ export class Invalid extends Error {
 
 // Throws Invalid with every problem found, so one `potok validate` lists them all.
 export function loadWorkflow(file: string): Workflow {
+  const yaml = `${basename(file, ".yaml")}.yaml`, inRepo = () => join(findRepo(process.cwd()).root, ".potok", yaml);
+  const near = existsSync(file) ? "" : existsSync(inRepo()) ? relative(process.cwd(), inRepo()) : existsSync(join(homedir(), ".potok", yaml)) ? `~/.potok/${yaml}` : "";
+  if (!existsSync(file)) throw new Invalid([`no workflow file ${file}${near ? `; try: potok run ${near}` : ""}`]);
   file = resolve(file);
   let doc: unknown;
   try {
