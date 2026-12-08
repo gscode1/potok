@@ -256,6 +256,35 @@ steps:
   ]);
 });
 
+test("run and verify are not templated, and their $POTOK_STEP_<ID>_* must name steps waited for", T, () => {
+  const e = errors(`
+name: shell
+inputs:
+  who: { default: x }
+steps:
+  - id: a
+    run: echo "{{inputs.who}}" "{{ steps.zz.output.n }}" {{ .Go }}
+  - id: review_security
+    depends_on: []
+    run: echo
+  - id: b
+    depends_on: [review_security]
+    agent: claude
+    prompt: x
+    verify: test -s "$POTOK_STEP_REVIEW_SECURITY_OUTPUT" && cat "\${POTOK_STEP_A_DIR}/x" "$POTOK_STEP_DIR/y" {{steps.a.dir}}
+  - id: c
+    run: echo "$POTOK_STEP_B_STATUS" "$POTOK_STEP_TYPO_OUTPUT" "$POTOK_STEP_C_DIR" "$POTOK_INPUT_WHO"
+`);
+  assert.deepEqual(e, [
+    "step a: run: shell text is not templated; use $POTOK_INPUT_WHO",
+    "step a: run: shell text is not templated; use $POTOK_STEP_ZZ_OUTPUT",
+    "step b: verify: shell text is not templated; use $POTOK_STEP_A_DIR",
+    "step b: verify $POTOK_STEP_A_DIR: step a is not a dependency of this one; add it to depends_on",
+    "step c: run $POTOK_STEP_TYPO_OUTPUT: no step typo above this one",
+    "step c: run $POTOK_STEP_C_DIR: no step c above this one",
+  ]);
+});
+
 test("a field of a shell step without output_schema is not checked", T, () => {
   assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    if: steps.a.output.x == 1\n    run: echo\n"), []);
 });

@@ -368,6 +368,7 @@ steps:
 });
 
 test("a step sees only the variables of steps it waits for", T, () => {
+  // POTOK_STEP_A''_STATUS: written out, validate would reject a variable of a step c does not wait for.
   const s = setup(`
 name: env
 steps:
@@ -381,14 +382,14 @@ steps:
   - id: c
     depends_on: [b]
     run: |
-      echo "{\\"a\\": \\"\${POTOK_STEP_A_STATUS-none}\\", \\"b\\": \\"$POTOK_STEP_B_STATUS\\"}" > "$POTOK_OUTPUT"
+      echo "{\\"a\\": \\"$(printenv POTOK_STEP_A''_STATUS || echo none)\\", \\"b\\": \\"$POTOK_STEP_B_STATUS\\"}" > "$POTOK_OUTPUT"
 `);
   assert.equal(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo }).status, 0);
   assert.deepEqual(JSON.parse(readFileSync(join(runDirs(s.home)[0]!, "steps/03-c/output.json"), "utf8")), { a: "none", b: "ok" });
 });
 
 test("a step started by another run's step sees none of that run's values", T, () => {
-  const s = setup(`name: inner\nsteps:\n  - id: a\n    run: echo "[\\"$POTOK_RUN_DIR\\", \\"\${POTOK_INPUT_T-none}\\", \\"\${POTOK_STEP_X_STATUS-none}\\", \\"$POTOK_CLAUDE_BIN\\"]" > "$POTOK_OUTPUT"\n`);
+  const s = setup(`name: inner\nsteps:\n  - id: a\n    run: echo "[\\"$POTOK_RUN_DIR\\", \\"\${POTOK_INPUT_T-none}\\", \\"$(printenv POTOK_STEP_X''_STATUS || echo none)\\", \\"$POTOK_CLAUDE_BIN\\"]" > "$POTOK_OUTPUT"\n`);
   const outer = { POTOK_RUN_DIR: "/outer", POTOK_STEP_DIR: "/outer/steps/01-x", POTOK_OUTPUT: "/outer/out.json", POTOK_INPUT_T: "outer", POTOK_STEP_X_STATUS: "ok", POTOK_CLAUDE_BIN: "/bin/kept" };
   const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: outer });
   assert.equal(r.status, 0, r.stdout + r.stderr);
