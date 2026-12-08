@@ -56,6 +56,9 @@ export function runId(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${randomBytes(2).toString("hex")}`;
 }
 
+// opencode's thinking picks a variant of the model, so without a model it would be dropped.
+export const OPENCODE_THINKING = "opencode needs a model, as thinking picks the model's variant";
+
 function parseOptions(args: string[]): Options {
   const { values: v } = parseArgs({
     args,
@@ -76,6 +79,7 @@ function parseOptions(args: string[]): Options {
   if (!v.agent || !Object.hasOwn(agents, v.agent)) throw new Error(`--agent must be one of: ${Object.keys(agents).join(", ")}`);
   if (!v["prompt-file"]) throw new Error("--prompt-file is required");
   if (v.thinking !== undefined && !THINKING.includes(v.thinking as Thinking)) throw new Error(`--thinking must be one of: ${THINKING.join(", ")}`);
+  if (v.thinking !== undefined && v.agent === "opencode" && v.model === undefined) throw new Error(`--thinking: ${OPENCODE_THINKING}`);
   if (v.permission !== "edit" && v.permission !== "read") throw new Error("--permission must be edit or read");
   if (v.permission === "read" && NO_READ[v.agent]) throw new Error(`--permission read: ${NO_READ[v.agent]}`);
   const cwd = resolve(v.cwd ?? ".");

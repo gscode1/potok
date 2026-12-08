@@ -211,6 +211,12 @@ test("thinking is low, medium or high", T, () => {
   assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: claude\n    thinking: max\n    prompt: x\n"), ["step a: thinking must be one of: low, medium, high"]);
 });
 
+test("thinking on opencode needs a model", T, () => {
+  const step = (model: string) => `name: x\nsteps:\n  - id: a\n    agent: opencode\n    thinking: high\n${model}    prompt: x\n`;
+  assert.deepEqual(errors(step("")), ["step a: thinking: opencode needs a model, as thinking picks the model's variant"]);
+  assert.deepEqual(errors(step("    model: deepseek/deepseek-flash\n")), []);
+});
+
 test("an agy step cannot read: agy has no read mode", T, () => {
   assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: agy\n    permission: read\n    prompt: x\n"),
     ["step a: permission read: agy has no read mode: it cannot turn off repo hooks (.agents/hooks.json), which run shell commands"]);

@@ -71,7 +71,7 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | `run` | Shell command, `/bin/sh -c`. Never templated |
 | `agent` + `prompt` or `prompt_file` | `claude`, `pi`, `codex`, `agy` or `opencode`. `prompt_file` is relative to the workflow file |
 | `cwd` | Where the step runs, relative to the repo root (the default), or to the worktree of an isolated step |
-| `model`, `thinking`, `permission` | Agent steps. `thinking: low`, `medium` or `high` sets the reasoning effort. `permission: edit` (default) or `read` (read tools only, no shell; codex keeps a shell in its read-only sandbox, where writes fail; agy has no `read`, as it cannot turn off repo hooks). opencode models are `provider/model`, e.g. `deepseek/deepseek-flash` |
+| `model`, `thinking`, `permission` | Agent steps. `thinking: low`, `medium` or `high` sets the reasoning effort. `permission: edit` (default) or `read` (read tools only, no shell; codex keeps a shell in its read-only sandbox, where writes fail; agy has no `read`, as it cannot turn off repo hooks). opencode models are `provider/model`, e.g. `deepseek/deepseek-flash`; opencode's `thinking` needs a `model` |
 | `output_schema` | JSON Schema (draft 2020-12: omit `$schema` or give that draft) the output must match. Agents are asked for it and re-asked once; shell output is checked as is |
 | `verify` | Agent steps: a shell check after each attempt; non-zero exit fails the attempt (`verify_failed`) |
 | `attempts` | Total tries, default 1. An agent's next attempt is a fresh session, told the error and the verify output tail |
