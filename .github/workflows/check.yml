@@ -31,3 +31,5 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: ./dist/cli.js --version
+      # The skill is found relative to the built CLI; the pack must hold it and no stale dist file.
+      - run: npm pack --dry-run && ./dist/cli.js skill show > /dev/null

@@ -9,7 +9,6 @@
   },
   "files": [
     "dist",
-    "examples",
     "skills"
   ],
   "engines": {
@@ -24,6 +23,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "prepack": "rm -rf dist && npm run build",
     "check": "tsc && node --test --test-timeout=30000 'test/**/*.test.ts'"
   },
   "devDependencies": {
