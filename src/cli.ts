@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { agentEnv } from "@gscode1/agent-adapters/proc";
 import { agentCommand, agentUsage } from "./agent.ts";
 import { resumeCommand, resumeUsage, runCommand, runUsage } from "./runner.ts";
 import { showCommand } from "./show.ts";
@@ -12,6 +13,10 @@ const usage = `usage: potok [--help | --version]\n       potok list | log [name]
 const [arg, ...rest] = process.argv.slice(2);
 // A closed reader (`| head`) must not kill a run halfway: its end must still be recorded.
 process.stdout.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
+// Called from a git hook, GIT_DIR and the like would point potok's git calls and its steps at the hook's
+// repository and index: drop the ones the package's agentEnv drops for agents.
+const kept = agentEnv();
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_") && !(k in kept)) delete process.env[k];
 
 // Exit through process.exitCode, so stdout is not cut off on a pipe.
 if (arg === undefined || arg === "--help" || arg === "-h") {

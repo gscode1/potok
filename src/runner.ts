@@ -355,7 +355,8 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   // The variables every step, verify and agent call sees (design.md, Passing values).
   // Only the steps this one waits for: any other may or may not have ended, depending on timing.
   const stepEnv = (step: Step, dir: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
-    const env: NodeJS.ProcessEnv = { ...process.env, POTOK_RUN_DIR: runDir, POTOK_STEP_DIR: dir, ...extra };
+    // Not an outer run's: a step may start a run of its own.
+    const env: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^POTOK_(RUN_DIR|OUTPUT|INPUT_.*|STEP_.*)$/.test(k))), POTOK_RUN_DIR: runDir, POTOK_STEP_DIR: dir, ...extra };
     for (const [k, v] of Object.entries(values.inputs)) env[`POTOK_INPUT_${k.toUpperCase()}`] = v;
     for (const [k, s] of Object.entries(values.steps).filter(([k]) => step.ancestors.has(k))) {
       const p = `POTOK_STEP_${k.toUpperCase()}`;

@@ -387,6 +387,23 @@ steps:
   assert.deepEqual(JSON.parse(readFileSync(join(runDirs(s.home)[0]!, "steps/03-c/output.json"), "utf8")), { a: "none", b: "ok" });
 });
 
+test("a step started by another run's step sees none of that run's values", T, () => {
+  const s = setup(`name: inner\nsteps:\n  - id: a\n    run: echo "[\\"$POTOK_RUN_DIR\\", \\"\${POTOK_INPUT_T-none}\\", \\"\${POTOK_STEP_X_STATUS-none}\\", \\"$POTOK_CLAUDE_BIN\\"]" > "$POTOK_OUTPUT"\n`);
+  const outer = { POTOK_RUN_DIR: "/outer", POTOK_STEP_DIR: "/outer/steps/01-x", POTOK_OUTPUT: "/outer/out.json", POTOK_INPUT_T: "outer", POTOK_STEP_X_STATUS: "ok", POTOK_CLAUDE_BIN: "/bin/kept" };
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: outer });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(JSON.parse(readFileSync(join(run!, "steps/01-a/output.json"), "utf8")), [run, "none", "none", "/bin/kept"]);
+});
+
+test("a run from a git hook ignores the hook's GIT_DIR and GIT_INDEX_FILE", T, () => {
+  const s = setup(`name: hook\nsteps:\n  - id: a\n    isolate: worktree\n    run: test -z "$GIT_DIR$GIT_INDEX_FILE" && git status --short\n`);
+  commitAll(s.repo);
+  // As git sets them for a pre-commit hook: relative to the main checkout.
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo, env: { GIT_DIR: ".git", GIT_INDEX_FILE: ".git/index" } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
 test("at most 4 steps run at a time, started in file order", T, () => {
   const ids = ["s1", "s2", "s3", "s4", "s5", "s6"];
   const s = setup(`name: four\nsteps:\n${ids.map((id) => `  - id: ${id}\n    depends_on: []\n    run: "true"\n`).join("")}`);
