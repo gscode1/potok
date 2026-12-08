@@ -17,10 +17,12 @@ export interface Repo {
 export function findRepo(cwd: string): Repo {
   const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   const keyOf = (dir: string) => `${basename(dir) || "root"}-${createHash("sha256").update(dir).digest("hex").slice(0, 6)}`;
-  // Outside git the folder is the root. Any other git failure (dubious ownership, a broken .git) must not
-  // quietly give a repo a second key, and with it a second lock and history.
-  const noGit = (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"; // without git there is no repository either
-  if (noGit || (r.status !== 0 && /not a git repository \(or any/.test(r.stderr ?? ""))) return { root: cwd, key: keyOf(cwd), head: null, git: false };
+  // Outside git the folder is the root. Any other git failure (dubious ownership, a broken .git, no git) must not
+  // quietly give a repo a second key, and with it a second lock and history: git says "not a repository" for a
+  // .git with an empty HEAD too, so a .git here or above means a repository.
+  const noGit = (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  const hasDotGit = (d: string): boolean => existsSync(join(d, ".git")) || (dirname(d) !== d && hasDotGit(dirname(d)));
+  if ((noGit || (r.status !== 0 && /not a git repository \(or any/.test(r.stderr ?? ""))) && !hasDotGit(cwd)) return { root: cwd, key: keyOf(cwd), head: null, git: false };
   if (r.status !== 0) throw new Error(`git: ${(r.stderr || r.error?.message || "failed").trim()}`);
   const [root, common] = r.stdout.trim().split("\n") as [string, string];
   const main = basename(common) === ".git" ? dirname(common) : common;
