@@ -221,6 +221,19 @@ test("SIGHUP ends the run like SIGTERM, and the killed step's output.json is nul
   assert.equal(readFileSync(join(runDirs(s.home)[0]!, "steps/01-a/output.json"), "utf8").trim(), "null");
 });
 
+test("a closed stdout reader does not stop the run: it still ends with a record", T, async () => {
+  const s = setup(`name: pipe\nsteps:\n  - id: a\n    run: "true"\n  - id: b\n    run: "true"\n`);
+  const r = start(s);
+  let err = "";
+  r.child.stderr.on("data", (d) => (err += d));
+  r.child.stdout.destroy();
+  assert.equal(await r.done, 0, err);
+  assert.equal(err, "");
+  assert.deepEqual(events(runDirs(s.home)[0]!).filter((e) => String(e.type).endsWith("_end")).map((e) => [e.type, e.step, e.status]), [
+    ["step_end", "a", "ok"], ["step_end", "b", "ok"], ["run_end", null, "ok"],
+  ]);
+});
+
 test("an internal error ends the current step and names it in the summary", T, () => {
   // Step b's folder cannot be created.
   const s = setup(`name: oops\nsteps:\n  - id: a\n    run: chmod 500 "$POTOK_RUN_DIR/steps"\n  - id: b\n    run: "true"\n  - id: c\n    run: "true"\n`);

@@ -10,6 +10,8 @@ const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.jso
 
 const usage = `usage: potok [--help | --version]\n       potok list | log [name] | show <run-id> [--step <id>] [--json]\n       potok validate <file>\n       ${runUsage.replace("usage: ", "")}\n       ${resumeUsage.replace("usage: ", "")}\n       ${agentUsage.replace("usage: ", "")}`;
 const [arg, ...rest] = process.argv.slice(2);
+// A closed reader (`| head`) must not kill a run halfway: its end must still be recorded.
+process.stdout.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
 
 // Exit through process.exitCode, so stdout is not cut off on a pipe.
 if (arg === undefined || arg === "--help" || arg === "-h") {
