@@ -24,7 +24,7 @@ Status: in progress: `potok agent`, the runner (`run`, `run --detach`, `resume`,
 - Tests use a fake agent script, recorded agent event streams, temp dirs and no real clock dependency for deadlines. They must not depend on run order, fixed ports or paths outside a temp dir. Every test has a timeout.
 - Never run tests against the real `~/.local/state/potok`, a real pi-tick job or `~/.pi/agent`.
 - Real agent smoke runs (claude, pi, codex, agy, opencode) cost tokens: run them by hand when an adapter changes, not in CI.
-- `agent-versions.json` holds the version of each agent potok is verified against. Raise an agent's entry in the PR that fixes potok for a newer release or smoke-tests it. `.potok/agent_releases.yaml` checks newer releases' notes against potok, opens an issue per change needed and a PR raising the entries that need none.
+- New agent CLI releases are checked in `@gscode1/agent-adapters` (its `.potok/agent_releases.yaml`); its issues may name potok's policy to change.
 
 ## Git workflow
 
