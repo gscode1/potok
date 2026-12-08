@@ -70,7 +70,7 @@ The adapters come from `@gscode1/agent-adapters`, pinned exactly, extracted from
 ### Processes
 
 - The agent runs in its own process group. On macOS, `caffeinate -i -w <pid>` keeps the laptop awake while `potok` runs.
-- Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick; `0` is off) fires with `idle_timeout` when `out.jsonl` stops growing, counted per call, so a re-ask starts its own; agents are silent during long tool calls such as a test suite, so set it only when needed.
+- Timeouts are checked against wall-clock time. `--idle-timeout` (off by default, as in pi-tick; `0` is off) fires with `idle_timeout` when `out.jsonl` stops growing, counted per call, so a re-ask starts its own; most agents are silent during long tool calls such as a test suite, so set it only when needed. claude is not: it writes a `tool_progress` heartbeat every 30 s while a tool runs (seen in 2.1.339), so for claude it catches a silent model, never a hung tool; the step `timeout` ends that.
 - On timeout or a signal, `killTree` from `@gscode1/agent-adapters/proc` sends SIGTERM to every process group under the agent, then SIGKILL after 2 s. Agents run Bash tools in their own groups, so a single group kill would miss them. opencode runs `--standalone`, with a private server under it, so its tools and background shell jobs stay in the tree (verified); its shared background service would be out of reach.
 
 ### Permissions

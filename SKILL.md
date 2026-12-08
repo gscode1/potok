@@ -77,7 +77,7 @@ More in `examples/` next to this file: `fix_tests`, `pr_review` (pi and claude r
 | `attempts` | Total tries, default 1. An agent's next attempt is a fresh session, told the error and the verify output tail |
 | `if` | `<ref> == <value>` or `!=`; one comparison only |
 | `timeout` | Per attempt, like `90s`, `20m`, `2h`; default 30m. `verify` gets the same again |
-| `idle_timeout` | Agent steps: fail when the agent prints nothing this long. Off by default; tests are silent for long, and agy can sit silent about a minute before it starts, so never give it a short one |
+| `idle_timeout` | Agent steps: fail when the agent prints nothing this long. Off by default; tests are silent for long, and agy can sit silent about a minute before it starts, so never give it a short one. claude prints a heartbeat while a tool runs, so for claude it never catches a hung command; `timeout` does |
 | `continue_on_error` | `true`: later steps run even if this one fails; the run ends `ok_with_errors` |
 | `depends_on` | Steps above this one that it waits for; default all of them. See Parallel steps |
 | `isolate` | `worktree`: the step runs in its own git worktree. See Worktrees |
