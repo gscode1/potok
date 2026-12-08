@@ -337,11 +337,13 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   let exitCode = 1;
   const abort = (error: "killed" | "internal", message: string) => {
     const now = [...running.values()].sort((a, b) => a.step.n - b.step.n);
-    for (const r of now) emit({ type: "step_end", step: r.step.id, attempt: r.attempt, status: "failed", error, message, ms: null, tokens: null, cost: null });
-    const at = failed ?? (now[0] && { ...now[0], error, message });
-    skipPending(at ? `after ${at.step.id} failed (${at.error})` : `the run failed (${error})`);
-    exitCode = finish(at?.error ?? error, at?.message ?? message, at);
-    killing = Promise.all(now.map((r) => r.pid && killTree(r.pid)));
+    // Kill even if writing fails (a full disk): the lock goes with potok, so no later run would.
+    try {
+      for (const r of now) emit({ type: "step_end", step: r.step.id, attempt: r.attempt, status: "failed", error, message, ms: null, tokens: null, cost: null });
+      const at = failed ?? (now[0] && { ...now[0], error, message });
+      skipPending(at ? `after ${at.step.id} failed (${at.error})` : `the run failed (${error})`);
+      exitCode = finish(at?.error ?? error, at?.message ?? message, at);
+    } finally { killing = Promise.all(now.map((r) => r.pid && killTree(r.pid))); }
     // The error may be that a folder could not be created.
     for (const r of now) if (existsSync(r.dir)) writeJson(join(r.dir, "output.json"), null);
   };

@@ -548,6 +548,15 @@ test("SIGTERM with two steps running: both killed in file order, both trees die"
   await waitFor("both grandchildren to die", () => pids.every((p) => !alive(p)));
 });
 
+// A full disk, say: the lock goes with the runner, so nothing would kill b's tree later.
+test("when events.jsonl cannot be written, the running steps are still killed", T, async () => {
+  const s = setup(`name: ro\nsteps:\n  - id: a\n    depends_on: []\n    run: while [ ! -s "$PIDFILE" ]; do sleep 0.05; done; chmod 400 "$POTOK_RUN_DIR/events.jsonl"\n  - id: b\n    depends_on: []\n    run: ${JSON.stringify(HANG)}\n`);
+  const r = start(s);
+  const pid = await grandchild(s);
+  assert.notEqual(await r.done, 0);
+  await waitFor("the grandchild to die", () => !alive(pid));
+});
+
 test("SIGTERM while draining: the first failure stays the run's", T, async () => {
   const s = setup(`name: dt\nsteps:\n  - id: a\n    depends_on: []\n    run: exit 3\n  - id: b\n    depends_on: []\n    run: ${JSON.stringify(HANG)}\n`);
   const r = start(s);
