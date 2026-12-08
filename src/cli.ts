@@ -19,7 +19,7 @@ const kept = agentEnv();
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_") && !(k in kept)) delete process.env[k];
 
 // Exit through process.exitCode, so stdout is not cut off on a pipe.
-if (arg === undefined || arg === "--help" || arg === "-h") {
+if (arg === undefined || arg === "help" || process.argv.slice(2).some((a) => a === "--help" || a === "-h")) {
   console.log(usage);
 } else if (arg === "--version" || arg === "-v") {
   console.log(pkg.version);
@@ -36,6 +36,6 @@ if (arg === undefined || arg === "--help" || arg === "-h") {
 } else if (arg === "validate") {
   process.exitCode = validateCommand(rest);
 } else {
-  console.error(`potok: unknown command: ${arg}\n${usage}`);
+  console.error(arg === "skill" || arg === "skills" ? "usage: potok skill show" : `potok: unknown command: ${arg}\n${usage}`);
   process.exitCode = 2;
 }
