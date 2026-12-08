@@ -691,6 +691,25 @@ test("a worktree that cannot be added fails the step as internal, without retry"
   assert.deepEqual(ends(run!), [["a", "failed", "internal", 1]]);
 });
 
+test("an internal failure honours continue_on_error; each attempt and skipped step prints a line", T, () => {
+  const s = setup(`name: nocommit\nsteps:\n  - id: a\n    isolate: worktree\n    continue_on_error: true\n    run: "true"\n  - id: b\n    run: "false"\n  - id: c\n    run: "true"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 1);
+  const lines = r.stdout.trim().split("\n");
+  assert.deepEqual(lines.slice(1, -1).map((l) => l.replace(/ in \d+s$/, "")), ["potok: nocommit a failed (internal)", "potok: nocommit b failed (exit_code)", "potok: nocommit c skipped"]);
+  assert.match(lines.at(-1)!, /^potok: nocommit failed at b \(exit_code\)/);
+  const [run] = runDirs(s.home);
+  assert.deepEqual(ends(run!), [["a", "failed", "internal", 1], ["b", "failed", "exit_code", 1], ["c", "skipped", null, 0]]);
+  assert.equal(readFileSync(join(run!, "steps/01-a/output.json"), "utf8").trim(), "null");
+});
+
+test("a run whose only failure is internal with continue_on_error ends ok_with_errors", T, () => {
+  const s = setup(`name: nocommit\nsteps:\n  - id: a\n    isolate: worktree\n    continue_on_error: true\n    run: "true"\n  - id: b\n    run: "true"\n`);
+  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(last(r.stdout), /^potok: nocommit ok_with_errors in \d+s · 2 ran, 0 skipped, failed: a · run /);
+});
+
 test("SIGTERM keeps every worktree; show names the killed step's", T, async () => {
   const s = isoSetup(`name: kill\nsteps:\n  - id: a\n    isolate: worktree\n    run: "true"\n  - id: b\n    isolate: worktree\n    run: ${JSON.stringify(HANG)}\n`);
   const r = start(s);

@@ -327,7 +327,10 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
     return error ? 1 : 0;
   };
 
-  const skipPending = (why: string) => pending.forEach((s) => emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why }));
+  const skipPending = (why: string) => pending.forEach((s) => {
+    emit({ type: "step_end", step: s.id, attempt: 0, status: "skipped", error: null, message: why });
+    progress(s, 0, { status: "skipped" });
+  });
 
   // The end events and summary come first: pi-tick sends SIGKILL after its grace. A failure
   // already recorded stays the run's; otherwise the first running step in file order is.
@@ -486,7 +489,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       const message = (err as Error).stack ?? String(err);
       emit({ type: "step_end", step: step.id, attempt: r.attempt, status: "failed", error: "internal", message, ms: null, tokens: null, cost: null });
       if (existsSync(dir)) writeJson(join(dir, "output.json"), null); // the error may be that it could not be created
-      failed ??= { step, attempt: r.attempt, error: "internal", message };
+      progress(step, r.attempt, { status: "failed", error: "internal" });
+      values.steps[step.id] = { status: "failed", output: null, dir };
+      counts.ran++;
+      if (step.continueOnError) failures.push(step.id);
+      else failed ??= { step, attempt: r.attempt, error: "internal", message };
     } finally {
       running.delete(step.id);
     }
