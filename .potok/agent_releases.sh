@@ -91,8 +91,10 @@ bump() {
   fi
   git -C "$wt" commit -q -am "Bump agent-versions.json: $list"
   git -C "$wt" push -q -u origin "$branch"
-  (cd "$wt" && gh pr create --base main --head "$branch" --title "Bump agent-versions.json: $list" \
+  url=$(cd "$wt" && gh pr create --base main --head "$branch" --title "Bump agent-versions.json: $list" \
     --body "The release notes up to these versions need no change in potok, by \`.potok/agent_releases.yaml\` run $(basename "$POTOK_RUN_DIR"). Its analysis is in that run's analyze step (\`potok show $(basename "$POTOK_RUN_DIR") --step analyze\`). Merge after a look, or after a smoke run of the agent.")
+  echo "$url"
+  echo "pull request: Bump agent-versions.json: $list $url" >> "$POTOK_RUN_DIR/created.txt"
   git worktree remove --force "$wt"
   git branch -q -D "$branch"
 }

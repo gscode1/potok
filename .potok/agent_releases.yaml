@@ -4,7 +4,7 @@
 # Versions already analysed are cached in ~/.local/state/potok-agent-releases.json (create mode only), so they are
 # not analysed again while the bump pull request or an issue's fix is pending; the fix raises its agent's version.
 # The issue text is agent prose from vendor release notes (opencode's quote contributor PR titles), posted to
-# the operator's own repos: hence the dry run by default.
+# the operator's own repos: hence the dry run by default. In create mode a push notification lists what was made.
 # potok run .potok/agent_releases.yaml --input mode=create --detach
 name: agent_releases
 description: Check new claude, pi, codex, agy and opencode releases against potok and open an issue per change needed.
@@ -107,7 +107,9 @@ steps:
         elif gh issue list -R "$repo" --state all --search "in:title \"$title\"" --json title --jq '.[].title' | grep -qxF "$title"; then
           echo "exists: $repo: $title"
         else
-          gh issue create -R "$repo" --title "$title" --body "$body"
+          url=$(gh issue create -R "$repo" --title "$title" --body "$body")
+          echo "$url"
+          echo "issue: $title $url" >> "$POTOK_RUN_DIR/created.txt"
         fi
       done
 
@@ -115,6 +117,17 @@ steps:
     if: steps.analyze.status == ok
     timeout: 5m
     run: sh .potok/agent_releases.sh bump "$POTOK_STEP_FIND_OUTPUT" "$POTOK_STEP_ANALYZE_OUTPUT" "$POTOK_INPUT_MODE"
+
+  # ntfy-send is the operator's push script (server and topic in its config); without it the list stays in
+  # created.txt. Failures are reported by the scheduler's on-complete hook: a failed step skips this one.
+  - id: notify
+    if: inputs.mode == create
+    continue_on_error: true
+    timeout: 1m
+    run: |
+      [ -s "$POTOK_RUN_DIR/created.txt" ] || { echo "nothing created"; exit 0; }
+      command -v ntfy-send > /dev/null || { echo "no ntfy-send"; exit 0; }
+      ntfy-send -t "potok agent_releases" < "$POTOK_RUN_DIR/created.txt"
 
   # Fails the run if an agent's releases could not be listed, after recording the others.
   - id: record
