@@ -14,6 +14,7 @@ Use potok when a job has several steps, needs an agent's success checked honestl
 ```
 potok list                              # workflows in .potok/ and ~/.potok/, description, last run
 potok validate <file>                   # errors, warnings, worst-case duration; exit 2 if invalid
+potok skill show                        # print this skill
 potok run <file> [--input k=v]... [--dry-run] [--detach]
 potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
 potok log [name]                        # run history, newest first

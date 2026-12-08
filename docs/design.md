@@ -281,6 +281,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 | --- | --- | --- |
 | `potok list` | Workflows in the repo's (or folder's) `.potok/`, then in `~/.potok/`, with their description and last run status here; a user workflow with the name of a repo one shares its lock and history | 0 |
 | `potok validate <file>` | Errors, warnings, and the worst-case duration (timeouts × attempts, verify included; bounded for 4 slots with parallel steps) | 0 valid, 2 invalid |
+| `potok skill show` | Prints the installed `skills/potok/SKILL.md` | 0 |
 | `potok run <file> [--input k=v] [--dry-run] [--detach]` | Runs the workflow; `--dry-run` prints the steps (with `after a, b` for an explicit `depends_on`) and rendered prompts, with values of earlier steps shown as `<steps.x.output>`, and touches no state; `--detach` starts it in the background, prints the run id and returns | 0 `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy |
 | `potok resume <run-id> [--detach]` | Continues a failed, `ok_with_errors` or lost run under the same id: reruns its failed steps and what depends on them (see Reruns) | as `run`; 2 also when refused |
 | `potok log [name]` | Run history of this repo, newest first: run id, workflow, status, duration, cost, failed step. Failed runs: `potok log \| grep failed` | 0 |
@@ -299,7 +300,7 @@ Agents and pi-tick start workflows the same way, through the `potok` CLI.
 
 ### From any coding agent
 
-A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `skills/potok/` holds SKILL.md and `examples/`, the skill folder alone, so `npx skills add gscode1/potok` copies just that and a pi package install finds it in `skills/`. Installing it is the user's choice (README); potok has no command for it.
+A SKILL.md teaches the format and two tasks; a one-line pointer in AGENTS.md covers agents without skill support. `skills/potok/` holds SKILL.md and `examples/`, the skill folder alone, so `npx skills add gscode1/potok` copies just that and a pi package install finds it in `skills/`. Installing it is the user's choice (README); `potok skill show` prints it.
 
 - **"Create a workflow that …":** write `.potok/<name>.yaml` with a `description`, run `potok validate` and `potok run --dry-run`, then one real run.
 - **"Run the fix_tests workflow" (now or from time to time):** `potok list` to find it, `potok run .potok/<name>.yaml --detach`, then `potok show <run-id> --json` until it ends, and reply with the summary line. On `busy`, report the run already in progress.
@@ -335,7 +336,7 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 | `potok agent` with claude and pi adapters (codex, agy and opencode in 1.x) | Other agents |
 | Shell and agent steps in order, `if`, `verify`, `attempts`, `continue_on_error` | Parallel steps (v1.1), loops beyond `verify`, approval gates, cost budgets, an expression language |
 | Run state, lock, lost detection, resume | Secret inputs, run pruning |
-| `list`, `validate`, `run [--dry-run] [--detach]`, `resume [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
+| `list`, `validate`, `skill show`, `run [--dry-run] [--detach]`, `resume [--detach]`, `log`, `show` | `show -f`, scheduler, daemon, database, web UI, MCP server, Pi extension (`pi-potok`), remote hosts |
 | npm package `@gscode1/potok`, SKILL.md with example workflows, sample ntfy `--on-complete` script |  |
 
 Size: about 1,750 lines, tests not counted (raised from 1,500 to 1,600 by the operator on 2026-12-07 for the bug-hunt fixes, then raised to about 1,700 by the operator on 2026-12-07 for v1.1, then raised to about 1,850 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then raised to about 1,950 by the operator on 2026-12-07 for all three adapters, then raised to about 2,000 by the operator on 2026-12-07 for resume and the codex, agy and opencode adapters, then lowered to about 1,700 on 2026-12-07 when the adapters moved to `@gscode1/agent-adapters`: 1,982 lines before, 1,691 after; the pinned package does not count; then raised to about 1,750 by the operator on 2026-12-08 for runs outside git and `~/.potok/`). `potok agent` was built from 383 lines of pi-projects code (`agents.ts` 251, `proc.ts` 132) that need adapting: `agents.ts` imports pi-projects types, and `runWatch` and part of `agentEnv` in `proc.ts` are pi-projects-specific. `caffeinate` comes from `pp-run.ts`.

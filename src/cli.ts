@@ -9,7 +9,7 @@ import { validateCommand } from "./workflow.ts";
 // Resolves from both src/ and dist/, so the version lives only in package.json.
 const pkg: { version: string } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-const usage = `usage: potok [--help | --version]\n       potok list | log [name] | show <run-id> [--step <id>] [--json]\n       potok validate <file>\n       ${runUsage.replace("usage: ", "")}\n       ${resumeUsage.replace("usage: ", "")}\n       ${agentUsage.replace("usage: ", "")}`;
+const usage = `usage: potok [--help | --version]\n       potok list | log [name] | show <run-id> [--step <id>] [--json]\n       potok validate <file>\n       potok skill show\n       ${runUsage.replace("usage: ", "")}\n       ${resumeUsage.replace("usage: ", "")}\n       ${agentUsage.replace("usage: ", "")}`;
 const [arg, ...rest] = process.argv.slice(2);
 // A closed reader (`| head`) must not kill a run halfway: its end must still be recorded.
 process.stdout.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
@@ -31,6 +31,8 @@ if (arg === undefined || arg === "--help" || arg === "-h") {
   process.exitCode = await resumeCommand(rest);
 } else if (arg === "list" || arg === "log" || arg === "show") {
   process.exitCode = showCommand(arg, rest);
+} else if (arg === "skill" && rest.join(" ") === "show") {
+  process.stdout.write(readFileSync(new URL("../skills/potok/SKILL.md", import.meta.url), "utf8"));
 } else if (arg === "validate") {
   process.exitCode = validateCommand(rest);
 } else {
