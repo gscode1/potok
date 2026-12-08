@@ -1,6 +1,6 @@
 {
   "name": "@gscode1/potok",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Agent-agnostic workflow runner",
   "license": "MIT",
   "type": "module",
