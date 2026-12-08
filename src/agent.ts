@@ -32,7 +32,7 @@ interface Options {
   dir: string;
 }
 
-interface Ending {
+export interface Ending {
   code: number | null;
   signal: NodeJS.Signals | null;
   spawnError?: string;
@@ -121,9 +121,9 @@ interface Signals {
   stop: () => void;
 }
 
-// Runs the agent in its own process group with stdout and stderr going to `out`,
+// Runs the agent, or a step's command (runner.ts), in its own process group with stdout and stderr going to `out`,
 // and resolves once it has exited and any kill of its tree has finished.
-function run(argv: string[], env: NodeJS.ProcessEnv, input: string | null, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals): Promise<Ending> {
+export function run(argv: string[], env: NodeJS.ProcessEnv, input: string | null, cwd: string, out: number, deadline: number, idleMs: number, signals: Signals, started?: (pid: number) => void): Promise<Ending> {
   const end: Ending = { code: null, signal: null, timedOut: false, idle: false, killed: false };
   let child: ChildProcess;
   try {
@@ -172,6 +172,7 @@ function run(argv: string[], env: NodeJS.ProcessEnv, input: string | null, cwd: 
       [end.code, end.signal] = [code, signal];
       void settle();
     });
+    if (child.pid) started?.(child.pid);
   });
 }
 
@@ -186,11 +187,12 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const KILLED = "stopped by a signal; the agent's process tree was killed";
 
+export const how = (end: Ending) => (end.signal ? `signal ${end.signal}` : `exit ${end.code}`);
+
 // The package decides the outcome (precedence in agent-adapters docs/design.md §4); potok words it. A lost session is
 // reworded by the re-ask, the only call that resumes.
 function outcome(o: Options, resume: boolean, end: Ending, parsed: Parsed): [ErrorKind | null, string, lost: boolean] {
   const stop = end.killed ? "killed" : end.timedOut ? "timeout" : end.idle ? "idle_timeout" : undefined;
-  const how = end.signal ? `signal ${end.signal}` : `exit ${end.code}`;
   switch (decide(o.agent, { resume }, { ...end, stop }, parsed)) {
     case "ok": return [null, "", false];
     case "spawn_error": return ["spawn_error", `could not start ${o.agent}: ${end.spawnError}`, false];
@@ -200,7 +202,7 @@ function outcome(o: Options, resume: boolean, end: Ending, parsed: Parsed): [Err
       if (stop === "timeout") return ["timeout", `no final event within ${o.timeout}; the agent's process tree was killed`, false];
       return ["idle_timeout", `no output for ${o.idleTimeout}; the agent's process tree was killed`, false];
     case "agent_error": return ["agent_error", parsed.error ?? "", false];
-    case "no_final_event": return ["agent_error", `${o.agent} ended without a final event (${how})${parsed.plainTail ? `: ${parsed.plainTail}` : ""}`, false];
+    case "no_final_event": return ["agent_error", `${o.agent} ended without a final event (${how(end)})${parsed.plainTail ? `: ${parsed.plainTail}` : ""}`, false];
   }
 }
 
