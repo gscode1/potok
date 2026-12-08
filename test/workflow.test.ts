@@ -200,6 +200,10 @@ steps:
   ]) assert.ok(e.some((l) => want.test(l)), `missing ${want} in:\n${e.join("\n")}`);
 });
 
+test("thinking is low, medium or high", T, () => {
+  assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: claude\n    thinking: max\n    prompt: x\n"), ["step a: thinking must be one of: low, medium, high"]);
+});
+
 test("an agy step cannot read: agy has no read mode", T, () => {
   assert.deepEqual(errors("name: x\nsteps:\n  - id: a\n    agent: agy\n    permission: read\n    prompt: x\n"),
     ["step a: permission read: agy has no read mode: it cannot turn off repo hooks (.agents/hooks.json), which run shell commands"]);

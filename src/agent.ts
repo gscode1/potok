@@ -6,12 +6,14 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { agentEnv, keepAwake, killTree } from "@gscode1/agent-adapters/proc";
-import { agents as adapters, decide, type AgentName, type Parsed, type Usage } from "@gscode1/agent-adapters";
+import { agents as adapters, decide, type AgentName, type Parsed, type Thinking, type Usage } from "@gscode1/agent-adapters";
 import { agents, bin, NO_READ, withSchema, type Tools } from "./agents.ts";
 import { check, loadSchema, reaskPrompt, type Schema } from "./output.ts";
 
 export const agentUsage =
-  `usage: potok agent --agent ${Object.keys(agents).join("|")} --prompt-file <file> [--schema <file>] [--model <m>] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]`;
+  `usage: potok agent --agent ${Object.keys(agents).join("|")} --prompt-file <file> [--schema <file>] [--model <m>] [--thinking low|medium|high] [--cwd <dir>] [--permission edit|read] [--timeout 30m] [--idle-timeout 0] [--dir <folder>]`;
+
+export const THINKING: Thinking[] = ["low", "medium", "high"];
 
 type ErrorKind = "agent_error" | "schema_invalid" | "timeout" | "idle_timeout" | "killed" | "spawn_error" | "internal";
 
@@ -20,6 +22,7 @@ interface Options {
   prompt: string;
   schema?: Schema;
   model?: string;
+  thinking?: Thinking;
   cwd: string;
   permission: Tools;
   timeout: string;
@@ -62,6 +65,7 @@ function parseOptions(args: string[]): Options {
       "prompt-file": { type: "string" },
       schema: { type: "string" },
       model: { type: "string" },
+      thinking: { type: "string" },
       cwd: { type: "string" },
       permission: { type: "string", default: "edit" },
       timeout: { type: "string", default: "30m" },
@@ -71,6 +75,7 @@ function parseOptions(args: string[]): Options {
   });
   if (!v.agent || !Object.hasOwn(agents, v.agent)) throw new Error(`--agent must be one of: ${Object.keys(agents).join(", ")}`);
   if (!v["prompt-file"]) throw new Error("--prompt-file is required");
+  if (v.thinking !== undefined && !THINKING.includes(v.thinking as Thinking)) throw new Error(`--thinking must be one of: ${THINKING.join(", ")}`);
   if (v.permission !== "edit" && v.permission !== "read") throw new Error("--permission must be edit or read");
   if (v.permission === "read" && NO_READ[v.agent]) throw new Error(`--permission read: ${NO_READ[v.agent]}`);
   const cwd = resolve(v.cwd ?? ".");
@@ -80,6 +85,7 @@ function parseOptions(args: string[]): Options {
     prompt: readFileSync(v["prompt-file"], "utf8"),
     schema: v.schema ? schemaFrom(v.schema) : undefined,
     model: v.model,
+    thinking: v.thinking as Thinking | undefined,
     cwd,
     permission: v.permission,
     timeout: v.timeout,
@@ -231,7 +237,7 @@ export async function agentCommand(args: string[]): Promise<number> {
     const call = async (resume: boolean, tools: Tools, prompt: string) => {
       const from = fstatSync(out).size;
       const policy = agents[o.agent].policy(tools, o.dir);
-      const c = adapter.command({ sessionId, resume, model: o.model, schema: o.schema?.text, args: policy.args, env: policy.env, prompt });
+      const c = adapter.command({ sessionId, resume, model: o.model, thinking: o.thinking, schema: o.schema?.text, args: policy.args, env: policy.env, prompt });
       const end = await run([bin(o.agent, c.bin), ...c.args], { ...childEnv(), ...c.env }, c.stdin, o.cwd, out, deadline, o.idleMs, signals);
       const text = readFileSync(outFile).subarray(from).toString("utf8");
       let parsed: Parsed;

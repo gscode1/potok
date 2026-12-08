@@ -39,7 +39,7 @@ pi-tick and any agent start the runner; the runner runs shell steps itself and e
 
 ```
 potok agent --agent claude|pi|codex|agy|opencode --prompt-file fix.md [--schema out.schema.json]
-            [--model sonnet] [--cwd .] [--permission edit|read]
+            [--model sonnet] [--thinking low|medium|high] [--cwd .] [--permission edit|read]
             [--timeout 30m] [--idle-timeout 0] [--dir <folder>]
 ```
 
@@ -136,7 +136,7 @@ On a green night `fix` and `report` are skipped and the run is `ok`. Worst case:
 | `id` | `[a-z0-9_]+`, unique |
 | `run` | Shell command (`/bin/sh -c`). Never templated. Use `run: \|` for multi-line commands or ones containing `: `, which plain YAML rejects |
 | `agent` + `prompt` or `prompt_file` | Runs `potok agent`. Only prompts are templated; paths are relative to the workflow file |
-| `model`, `cwd`, `permission` | Passed to `potok agent`; `cwd` is relative to the repo root, which is the default, or for an isolated step to its worktree |
+| `model`, `thinking`, `cwd`, `permission` | Passed to `potok agent`; `thinking` (`low`, `medium`, `high`) is the reasoning effort, which the package maps to each agent's flag (claude and agy `--effort`, codex `model_reasoning_effort`, pi `--thinking`, opencode a variant of `model`, so only with one); `cwd` is relative to the repo root, which is the default, or for an isolated step to its worktree |
 | `output_schema` | JSON Schema for the output. Agent steps pass it to `potok agent`; a shell step's output is checked against it after the run (`schema_invalid`, no re-ask) |
 | `verify` | Agent steps: a shell check run after each attempt, in the step's `cwd`, with the step's `timeout`, after an attempt whose agent call succeeded. A non-zero exit or a timeout is a failed attempt (`verify_failed`) |
 | `attempts` | Total runs of the step, default 1. Each attempt is a fresh session with its own `attempt-<n>/` folder. From attempt 2 the prompt ends with a fixed section "Previous attempt failed" holding the error and the last 4 KB of verify output. No further attempt after `killed`, `spawn_error` or `internal`. Use more than 1 on editing steps only with `verify`, and never on steps that post or publish |
