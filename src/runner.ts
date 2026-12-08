@@ -166,6 +166,7 @@ export async function runCommand(args: string[]): Promise<number> {
     inputs = resolveInputs(wf, v.input ?? []);
     if (v["dry-run"]) return dryRun(wf, inputs);
     repo = findRepo(process.cwd());
+    if (!repo.git && wf.steps.some((s) => s.isolate)) throw new Error(`${process.cwd()} is not in a git repository, which isolate: worktree needs`);
   } catch (err) {
     return invalid(err);
   }
@@ -257,7 +258,7 @@ export async function resumeCommand(args: string[]): Promise<number> {
     repo = findRepo(process.cwd());
     const found = findRun(id);
     if (!found) throw new Error(`no run ${id} in ${stateRoot()}`);
-    if (dirname(dirname(found)) !== join(stateRoot(), repo.key)) throw new Error(`run ${id} is not a run of this repository`);
+    if (dirname(dirname(found)) !== join(stateRoot(), repo.key)) throw new Error(`run ${id} is not a run of this ${repo.git ? "repository" : "folder"}`);
     runDir = found;
     // A detached resume refuses here, where its reason can still be printed; the runner checks again under the lock.
     if (detach) planResume(runDir, repo, id);

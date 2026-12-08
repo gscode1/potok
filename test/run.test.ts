@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { alive, cli, commitAll, git, gitEnv, gitRepo, potok, tempDir, testEnv, waitFor } from "./helpers.ts";
 
@@ -126,16 +126,39 @@ test("shell output is checked against output_schema", T, () => {
   assert.match(r.stdout, /failed at a \(schema_invalid\) after \d+s: \/n must be integer/);
 });
 
-test("bad usage, inputs and no git repository exit 2", T, () => {
+test("bad usage and inputs exit 2", T, () => {
   const s = setup(`name: u\ninputs:\n  x: { required: true }\nsteps:\n  - id: a\n    run: "true"\n`);
   assert.match(potok(["run", "wf.yaml"], { home: s.home, cwd: s.repo }).stderr, /input x is required/);
   assert.equal(potok(["run", "wf.yaml", "--input", "y=1"], { home: s.home, cwd: s.repo }).status, 2);
-  const outside = tempDir();
-  writeFileSync(join(outside, "wf.yaml"), "name: u\nsteps:\n  - id: a\n    run: 'true'\n");
-  const r = potok(["run", "wf.yaml"], { home: s.home, cwd: outside });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /is not in a git repository/);
   assert.deepEqual(runDirs(s.home), []);
+});
+
+test("outside a git repository the folder is the root; isolate: worktree is refused", T, () => {
+  const home = tempDir("potok-home-");
+  const outside = tempDir();
+  writeFileSync(join(outside, "wf.yaml"), "name: u\nsteps:\n  - id: a\n    run: pwd > where\n");
+  const r = potok(["run", "wf.yaml"], { home, cwd: outside });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(outside, "where"), "utf8").trim(), outside);
+  const [dir] = runDirs(home);
+  assert.match(dir!, new RegExp(`/${basename(outside)}-[0-9a-f]{6}/u/`));
+  assert.equal(events(dir!).find((e) => e.type === "run_end")!.head, null);
+  writeFileSync(join(outside, "iso.yaml"), "name: iso\nsteps:\n  - id: a\n    isolate: worktree\n    run: 'true'\n");
+  const iso = potok(["run", "iso.yaml"], { home, cwd: outside });
+  assert.equal(iso.status, 2);
+  assert.match(iso.stderr, /is not in a git repository, which isolate: worktree needs/);
+  assert.equal(runDirs(home).length, 1);
+});
+
+test("a broken git repository is an error, not a plain folder", T, () => {
+  const home = tempDir("potok-home-");
+  const dir = tempDir();
+  writeFileSync(join(dir, ".git"), "gitdir: /nonexistent/potok\n");
+  writeFileSync(join(dir, "wf.yaml"), "name: u\nsteps:\n  - id: a\n    run: 'true'\n");
+  const r = potok(["run", "wf.yaml"], { home, cwd: dir });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^potok: git: fatal: /); // the wording differs between git versions
+  assert.deepEqual(runDirs(home), []);
 });
 
 test("a timeout kills the step's tree, grandchild included", T, async () => {

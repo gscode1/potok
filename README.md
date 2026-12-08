@@ -26,7 +26,7 @@ potok --version
 
 ## Quick start
 
-potok runs inside a git repo: steps run at its root and runs are recorded per repo. `potok list` shows the repo's `.potok/` folder, but `potok run` takes any path, so a workflow kept elsewhere runs against whichever repo you are in.
+In a git repo, steps run at its root and runs are recorded per repo; in a plain folder, the folder takes that role (only `isolate: worktree` needs git). Keep your own workflows in `~/.potok/`: `potok list` shows the repo's `.potok/` and then `~/.potok/`, and `potok run ~/.potok/<name>.yaml` runs one against the repo or folder you are in.
 
 In a git repo, write `.potok/hello.yaml`:
 
@@ -52,7 +52,7 @@ potok show <run-id>                        # the run id is in the first progress
 ## Commands
 
 ```
-potok list                              # workflows in .potok/, description, last run
+potok list                              # workflows in .potok/ and ~/.potok/, description, last run
 potok validate <file>                   # exit 2 if invalid
 potok run <file> [--input k=v]... [--dry-run] [--detach]
 potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
