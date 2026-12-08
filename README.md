@@ -38,7 +38,7 @@ Or copy the folder yourself into each agent's skills folder: `~/.claude/skills/`
 cp -R skills/potok ~/.claude/skills/potok
 ```
 
-To read it without installing: `cat skills/potok/SKILL.md`.
+To read it without installing: `potok skill show`.
 
 ## Quick start
 
@@ -70,6 +70,7 @@ potok show <run-id>                        # the run id is in the first progress
 ```
 potok list                              # workflows in .potok/ and ~/.potok/, description, last run
 potok validate <file>                   # exit 2 if invalid
+potok skill show                        # print the skill (SKILL.md)
 potok run <file> [--input k=v]... [--dry-run] [--detach]
 potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
 potok log [name]                        # run history, newest first

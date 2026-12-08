@@ -16,6 +16,13 @@ test("prints the version", { timeout: 15_000 }, () => {
   assert.equal(r.stdout.trim(), pkg.version);
 });
 
+test("skill show prints the shipped SKILL.md", { timeout: 15_000 }, () => {
+  const r = potok("skill", "show");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, readFileSync(new URL("../skills/potok/SKILL.md", import.meta.url), "utf8"));
+  assert.equal(potok("skill").status, 2);
+});
+
 test("rejects an unknown command", { timeout: 15_000 }, () => {
   const r = potok("nope");
   assert.equal(r.status, 2);
