@@ -26,6 +26,8 @@ const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
 // Folders only: a stray file such as .DS_Store is not a repo, workflow or run.
 const ls = (dir: string, files = false) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => files || d.isDirectory()).map((d) => d.name) : []);
 const runsOf = (wfDir: string) => ls(wfDir).filter((f) => RUN_ID.test(f)).sort().reverse();
+const runsHere = (names?: string[], repoDir = join(stateRoot(), findRepo(process.cwd()).key)) =>
+  (names ?? ls(repoDir)).flatMap((wf) => runsOf(join(repoDir, wf)).map((id) => join(repoDir, wf, id))).sort((x, y) => (x.split("/").at(-1)! < y.split("/").at(-1)! ? 1 : -1));
 
 // Status comes from events alone: no run_end and a dead runner is a lost run. A resume starts
 // a new session, so only a run_end after the last run_resume counts, and its runner's pid.
@@ -78,24 +80,23 @@ function transcript(adir: string, agent?: string): string[] {
   return verify.length ? [...lines, "--- verify", ...verify] : lines;
 }
 
-const usageOf = { list: "usage: potok list", log: "usage: potok log [name]", show: "usage: potok show <run-id> [--step <id>] [--json]" };
+const usageOf = { list: "usage: potok list", log: "usage: potok log [name]", show: "usage: potok show [run-id] [--step <id>] [--json]" };
 
 export function showCommand(cmd: "list" | "log" | "show", args: string[]): number {
   try {
     const a = parseArgs({ args, allowPositionals: true, options: { step: { type: "string" }, json: { type: "boolean" } } });
     const max = { list: 0, log: 1, show: 1 }[cmd];
-    if (a.positionals.length > max || (cmd === "show" ? !a.positionals.length : a.values.step || a.values.json)) throw new Error(usageOf[cmd]);
-    if (cmd === "show") return show(a.positionals[0]!, a.values.step, a.values.json === true);
-    const repo = findRepo(process.cwd());
-    const repoDir = join(stateRoot(), repo.key);
+    if (a.positionals.length > max || (cmd !== "show" && (a.values.step || a.values.json))) throw new Error(usageOf[cmd]);
+    if (cmd === "show") return show(a.positionals[0], a.values.step, a.values.json === true);
     if (cmd === "log") {
-      const runs = (a.positionals.length ? a.positionals : ls(repoDir)).flatMap((wf) => runsOf(join(repoDir, wf)).map((id) => join(repoDir, wf, id)));
-      for (const dir of runs.sort((x, y) => (x.split("/").at(-1)! < y.split("/").at(-1)! ? 1 : -1))) {
+      for (const dir of runsHere(a.positionals.length ? a.positionals : undefined)) {
         const r = readRun(dir);
         say([r.run_id, r.workflow, r.status, human(r.ms), cost(r.cost), r.failed_step ? `at ${r.failed_step} (${r.error})` : ""].join("  ").trimEnd());
       }
       return 0;
     }
+    const repo = findRepo(process.cwd());
+    const repoDir = join(stateRoot(), repo.key);
     // The repo's (or folder's) workflows, then the user's, run by path against the current repo or folder.
     const user = join(homedir(), ".potok");
     // Labels are paths `potok run` takes from here, also from a subfolder.
@@ -117,15 +118,15 @@ export function showCommand(cmd: "list" | "log" | "show", args: string[]): numbe
   }
 }
 
-function show(id: string, step: string | undefined, json: boolean): number {
-  const dir = findRun(id);
-  if (!dir) throw new Error(`no run ${id} in ${stateRoot()}`);
+function show(id: string | undefined, step: string | undefined, json: boolean): number {
+  const dir = id ? findRun(id) : runsHere()[0];
+  if (!dir) throw new Error(id ? `no run ${id} in ${stateRoot()}` : "no runs here; see potok log");
   const r = readRun(dir);
   const stepDir = (s: string) => ls(join(dir, "steps")).find((f) => f.replace(/^\d+-/, "") === s);
   const attempts = (sd: string) => ls(join(dir, "steps", sd)).filter((f) => f.startsWith("attempt-")).sort((x, y) => Number(x.slice(8)) - Number(y.slice(8)));
   if (step) {
     const sd = stepDir(step);
-    if (!sd) throw new Error(`run ${id} has no step ${step}`);
+    if (!sd) throw new Error(`run ${r.run_id} has no step ${step}`);
     const agent = r.steps.find((s) => s.step === step)?.agent;
     for (const at of attempts(sd)) say([`--- ${at}`, ...transcript(join(dir, "steps", sd, at), agent)].join("\n"));
     return 0;

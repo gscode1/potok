@@ -53,6 +53,18 @@ test("list, log and show a failed run", T, () => {
   assert.equal(s.p("log", "nope").stdout, "");
 });
 
+test("show without a run id shows the newest run of this repo", T, () => {
+  const s = setup();
+  assert.deepEqual([s.p("show").status, s.p("show").stderr], [2, "potok: no runs here; see potok log\n"]);
+  s.p("run", ".potok/demo.yaml");
+  const id = s.p("log").stdout.split(" ")[0]!;
+  assert.equal(s.p("show").stdout, s.p("show", id).stdout);
+  assert.equal(s.p("show", "--step", "a").stdout, "--- attempt-1\nhello\n");
+  assert.equal(JSON.parse(s.p("show", "--json").stdout).run_id, id);
+  // Another folder has runs of its own, none here.
+  assert.equal(potok(["show"], { home: s.home, cwd: tempDir() }).status, 2);
+});
+
 test("show: running, then lost when the runner is gone", T, async () => {
   const s = setup();
   writeFileSync(join(s.repo, ".potok/hang.yaml"), "name: hang\nsteps:\n  - id: a\n    run: sleep 31337\n");
