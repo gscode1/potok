@@ -76,6 +76,7 @@ const stepDir = (runDir: string, s: Step) => join(runDir, "steps", `${String(s.n
 
 // `git -C <dir> <command> <subcommand> ...`. Not spawnSync: a large checkout must not hold up signal handling.
 // Hooks off: worktree add exits with a failing post-checkout hook's status (git-lfs, husky) though the worktree was made.
+// worktree add --quiet: its first stderr line, which the summary line shows, is then the error, not progress.
 const git = (args: string[]) => new Promise<void>((done, fail) =>
   execFile("git", ["-c", "core.hooksPath=/dev/null", ...args], (err, _out, stderr) => (err ? fail(new Error(`git ${args[2]} ${args[3]} failed: ${stderr?.trim() || err.message}`)) : done())));
 
@@ -442,7 +443,7 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
           rmSync(wt, { recursive: true, force: true });
           await git(["-C", repo.root, "worktree", "prune"]);
         }
-        await git(["-C", repo.root, "worktree", "add", "--detach", wt, repo.head ?? "HEAD"]);
+        await git(["-C", repo.root, "worktree", "add", "--quiet", "--detach", wt, repo.head ?? "HEAD"]);
         if (ended) return;
       }
       let o: Outcome | undefined;
