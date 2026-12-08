@@ -18,7 +18,7 @@ potok skill show                        # print this skill
 potok run <file> [--input k=v]... [--dry-run] [--detach]
 potok resume <run-id> [--detach]        # rerun a failed run's failed steps and what depends on them
 potok log [name]                        # run history, newest first
-potok show <run-id> [--step <id>] [--json]
+potok show [run-id] [--step <id>] [--json]  # no run id: the newest run here
 ```
 
 `potok run` exits 0 for `ok` or `ok_with_errors`, 1 `failed`, 2 invalid, 75 busy (that workflow is already running). Its last line is the summary line.
