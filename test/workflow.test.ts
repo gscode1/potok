@@ -324,6 +324,16 @@ test("YAML errors are reported, not thrown", T, () => {
   const r = potok(["validate", write("name: x\nsteps:\n  - id: a\n    run: echo a: b\n")], { home: tempDir() });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /line 4/);
+  assert.match(r.stderr, /\n\(a run, verify or prompt line with ": "\? write it as a block: run: \|\)\n$/);
+  // Other YAML errors get no such hint.
+  assert.doesNotMatch(potok(["validate", write("name: x\nname: y\n")], { home: tempDir() }).stderr, /write it as a block/);
+});
+
+test("a timeout written as a number asks for a duration", T, () => {
+  assert.deepEqual(errors("name: t\nsteps:\n  - id: a\n    agent: claude\n    prompt: x\n    timeout: 10\n    idle_timeout: 5\n"), [
+    "step a: timeout must be a duration like 90s, 20m, 2h",
+    "step a: idle_timeout must be a duration like 90s, 20m, 2h",
+  ]);
 });
 
 test("render and holds: text, JSON, missing values", T, () => {
