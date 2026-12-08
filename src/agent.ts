@@ -209,7 +209,7 @@ export async function agentCommand(args: string[]): Promise<number> {
   try {
     o = parseOptions(args);
   } catch (err) {
-    console.error(`potok agent: ${(err as Error).message}\n${agentUsage}`);
+    console.error(`${agentUsage}\npotok agent: ${(err as Error).message}`); // the reason last: the runner and pi-tick keep the last line
     return 2;
   }
   const startedAt = new Date();

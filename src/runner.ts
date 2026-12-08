@@ -391,10 +391,11 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
   const agentAttempt = async (step: Step, attempt: number, dir: string, adir: string, prompt: string): Promise<Outcome> => {
     const cwd = cwdOf(step, dir);
     writeFileSync(join(adir, "prompt.md"), prompt, { mode: 0o600 });
+    // --model=: a model name may start with a dash.
     const argv = [
       process.execPath, ...process.execArgv, process.argv[1]!, "agent", "--agent", step.agent!, "--prompt-file", join(adir, "prompt.md"),
       "--dir", adir, "--cwd", cwd, "--permission", step.permission, "--timeout", step.timeout,
-      ...(step.model ? ["--model", step.model] : []), ...(step.thinking ? ["--thinking", step.thinking] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
+      ...(step.model ? [`--model=${step.model}`] : []), ...(step.thinking ? ["--thinking", step.thinking] : []), ...(step.schema ? ["--schema", join(dir, "schema.json")] : []),
       ...(step.idleTimeout ? ["--idle-timeout", step.idleTimeout] : []),
     ];
     const started = (event: string) => (pid: number) => {
@@ -402,9 +403,10 @@ async function execute(wf: Workflow, inputs: Record<string, string>, repo: Repo,
       emit({ type: event, step: step.id, attempt, pid, pid_start: processStart(pid), ...(event === "step_start" ? { agent: step.agent, model: step.model, thinking: step.thinking } : {}) });
     };
     // potok agent keeps its own deadline; this one only catches potok agent itself hanging.
-    const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), "/dev/null", step.timeoutMs + 60_000, started("step_start"));
+    const agentLog = join(adir, "agent.log");
+    const end = await spawnStep(argv, cwd, stepEnv(step, dir, {}), agentLog, step.timeoutMs + 60_000, started("step_start"));
     const r = readJson(join(adir, "result.json")) as Record<string, unknown> | undefined;
-    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json`, output: null, tokens: r?.tokens, cost: typeof r?.cost === "number" ? r.cost : null };
+    const o: Outcome = { status: "failed", error: "internal", message: `potok agent ended (exit ${end.code}) without result.json${lastLine(agentLog) ? `: ${lastLine(agentLog)}` : ""}`, output: null, tokens: r?.tokens, cost: typeof r?.cost === "number" ? r.cost : null };
     if (end.spawnError) return { ...o, error: "spawn_error", message: end.spawnError };
     if (end.timedOut) return { ...o, error: "timeout", message: `potok agent did not end within ${step.timeout} and a minute` };
     if (!r) return o;

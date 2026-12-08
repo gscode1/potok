@@ -85,7 +85,7 @@ steps:
   const argv = JSON.parse(readFileSync(s.files.argv, "utf8")) as string[];
   assert.equal(argv[argv.indexOf("--effort") + 1], "medium");
   assert.equal(JSON.parse(readFileSync(join(dir, "steps/03-c/output.json"), "utf8")), "done");
-  assert.deepEqual(readdirSync(join(dir, "steps/02-b/attempt-1")).sort(), ["out.jsonl", "output.json", "prompt.md", "result.json"]);
+  assert.deepEqual(readdirSync(join(dir, "steps/02-b/attempt-1")).sort(), ["agent.log", "out.jsonl", "output.json", "prompt.md", "result.json"]);
   const end = events(s).find((e) => e.type === "step_end" && e.step === "b")!;
   assert.equal(end.status, "ok");
   assert.ok(Number(end.cost) > 0);
@@ -93,6 +93,16 @@ steps:
   assert.match(potok(["show", id], { home: s.home, cwd: s.repo }).stdout, /\n {2}b +ok +\S+ · claude haiku medium · /);
   const shown = JSON.parse(potok(["show", id, "--json"], { home: s.home, cwd: s.repo }).stdout) as { steps: { step: string; model?: string; thinking?: string }[] };
   assert.deepEqual(shown.steps.filter((x) => x.model).map((x) => [x.step, x.model, x.thinking]), [["b", "haiku", "medium"]]);
+});
+
+test("a model starting with a dash reaches the agent; potok agent's stderr stays in agent.log", T, () => {
+  const s = setup(`name: dash\nsteps:\n  - id: a\n    agent: claude\n    model: "-x"\n    prompt: hi\n`, { FAKE_STREAM: fixture("claude-bad-model.jsonl") });
+  const r = run(s);
+  assert.equal(r.status, 1);
+  const argv = JSON.parse(readFileSync(s.files.argv, "utf8")) as string[];
+  assert.equal(argv[argv.indexOf("--model") + 1], "-x");
+  assert.equal(events(s).find((e) => e.type === "step_end")!.error, "agent_error");
+  assert.match(readFileSync(join(runDir(s.home), "steps/01-a/attempt-1/agent.log"), "utf8"), /\npotok agent: agent_error: .+\n$/);
 });
 
 test("a reported cost of 0 reaches step_end as 0, not null", T, () => {

@@ -242,6 +242,7 @@ A failed run is understood from its summary line, on the phone or in an agent's 
       out.jsonl | out.log # agent event stream, or shell stdout and stderr
       result.json         # status, error kind, duration, tokens, cost
       verify.log          # verify output
+      agent.log           # potok agent's own stdout and stderr, for an agent step
       prompt.md, output.json  # agent attempts: potok agent's --dir; a shell step's $POTOK_OUTPUT
 ```
 
