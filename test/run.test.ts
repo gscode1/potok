@@ -159,6 +159,18 @@ test("a broken git repository is an error, not a plain folder", T, () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /^potok: git: fatal: /); // the wording differs between git versions
   assert.deepEqual(runDirs(home), []);
+  // An empty HEAD makes git say "not a git repository", and so would git missing from PATH: the .git above decides.
+  const repo = gitRepo();
+  mkdirSync(join(repo, "sub"));
+  writeFileSync(join(repo, "wf.yaml"), "name: u\nsteps:\n  - id: a\n    run: 'true'\n");
+  const noGit = potok(["run", "../wf.yaml"], { home, cwd: join(repo, "sub"), env: { PATH: tempDir() } });
+  assert.equal(noGit.status, 2);
+  assert.match(noGit.stderr, /^potok: git: .*ENOENT/);
+  writeFileSync(join(repo, ".git/HEAD"), "");
+  const empty = potok(["run", "../wf.yaml"], { home, cwd: join(repo, "sub") });
+  assert.equal(empty.status, 2);
+  assert.match(empty.stderr, /^potok: git: fatal: not a git repository/);
+  assert.deepEqual(runDirs(home), []);
 });
 
 test("a timeout kills the step's tree, grandchild included", T, async () => {
