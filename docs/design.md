@@ -292,7 +292,7 @@ potok: fix_tests busy: run 20261207-030000-ab12 still running
 
 The transcript is plain text: the agent's text and its tool calls (name and first text argument), from a `render` function in each agent's entry of potok's table, after pi-projects' `src/view.ts` (which itself depends on pi-tui). Shell steps show their output. Transcripts, messages and outputs come from agents and untrusted repos, so `list`, `log`, `show`, the summary line and `validate` and `run` errors print control characters other than newline and tab as `\xNN`; `--json` escapes them as `\uNNNN`, U+007F to U+009F included.
 
-From the phone: a sample `--on-complete` script ships with `potok` and sends the summary line with `ntfy-send`. For details, run `potok show` in a Rex pane.
+From the phone: a sample `--on-complete` script ships with the skill (`skills/potok/examples/notify-ntfy.sh`) and pushes the summary line of a failed job to ntfy with `curl`. For details, run `potok show` in a Rex pane.
 
 ## Integration
 
@@ -312,7 +312,7 @@ The SKILL also carries the example workflows and the YAML trap (`run: |`).
 ```
 pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_tests.yaml" \
   --cwd ~/code/myapp --isolate worktree --base main --kind daily --time 03:00 \
-  --setup 'npm ci' --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete <potok's sample ntfy script> --enabled
+  --setup 'npm ci' --timeout-ms 9000000 --kill-grace-ms 15000 --on-complete "NTFY_TOPIC=<topic> <skill folder>/examples/notify-ntfy.sh" --enabled
 ```
 
 - pi-tick does the schedule, `--when` guard, worktree and `--on-complete`, and keeps `potok`'s last line as the run summary and its exit code as success.

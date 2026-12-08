@@ -87,7 +87,7 @@ Unknown fields are errors.
 
 ### The YAML trap
 
-Write `run`, `verify` and `prompt` as a block (`run: |`, text indented below) when they span lines or contain `: `, ` #`, or start with a quote or `{`. Plain YAML rejects `run: echo a: b`, cuts `run: echo a #b` at the `#`, and reads `run: {…}` as a mapping. A block keeps the text exactly.
+Always write `run`, `verify` and `prompt` as a block (`run: |`, text indented below), unless the value is one plain command without quotes, braces, `: ` or ` #`. The trap hides inside quotes too: `run: echo '{"n": 3}' > "$POTOK_OUTPUT"` is a YAML error. Plain YAML rejects `run: echo a: b`, cuts `run: echo a #b` at the `#`, and reads `run: {…}` as a mapping. A block keeps the text exactly.
 
 A block of several commands fails only if its last one does: start it with `set -e`, or chain with `&&`.
 
@@ -171,10 +171,10 @@ Your shell tool times out after a few minutes; workflows with agent steps take l
 ```
 potok list                                        # find the workflow
 potok run .potok/fix_tests.yaml --detach          # prints: potok: fix_tests started run <run-id>
-potok show <run-id> --json                        # repeat, a minute apart, until status is not running
+potok show <run-id> | head -1                     # repeat, a minute apart, until it no longer says running
 ```
 
-`--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `inputs`, `steps` and `dir`. When it ends, reply with `summary` (null for a `lost` run: report `lost` and the step whose status is `lost`). On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
+While the run goes on, that first line is `potok: <name> running · run <run-id> · <time>`; once it ends, it is the summary line: reply with it (a `lost` run has none: report `lost` and the step whose status is `lost`). Polling the full `show` or `--json` costs many more tokens; use them to diagnose. `--json` gives `status` (`running`, `ok`, `ok_with_errors`, `failed`, `lost`), `summary`, `failed_step`, `error`, `inputs`, `steps` and `dir`, with `summary` null for a `lost` run. On `busy`, report that the named run is still in progress; do not start another. Short shell-only workflows can run in the foreground.
 
 A headless agent needs permission to run `potok` and to wait between checks, for claude: `--allowedTools "Bash(potok:*)" "Bash(sleep:*)"`.
 
@@ -194,7 +194,15 @@ Error kinds: `exit_code`, `verify_failed`, `schema_invalid`, `timeout`, `idle_ti
 - Resume from the same repo, with the same workflow file: an edited file is refused (exit 2) and needs `potok run`. New commits on top are fine; the run's commits must be in `HEAD`, so from a pi-tick job check out its `tick/<job>/<run>` branch.
 - Inputs are the run's; `--input` is refused. A run that ended `ok` is refused.
 - It prints a line for each editing step that may have left half-done changes; check `git status` before trusting the rerun.
-- Agents: `potok resume <run-id> --detach`, then `potok show <run-id> --json` as for `run`; it prints `potok: <name> resumed run <run-id>`, and exit codes are those of `run`.
+- Agents: `potok resume <run-id> --detach`, then poll `potok show <run-id> | head -1` as for `run`; it prints `potok: <name> resumed run <run-id>`, and exit codes are those of `run`.
+
+## Composing
+
+Jobs the YAML cannot say directly are usually a shell step:
+
+- **Another workflow:** a step can `potok run` another workflow; it gets its own run, lock and record, and none of the outer run's `POTOK_*` values. A run of the same workflow is `busy` (75).
+- **One agent call per item** (each open issue, each changed package): a shell loop over `potok agent --agent claude --prompt-file p.md --schema s.json --dir "$POTOK_STEP_DIR/$n"`, collecting the JSON it prints. Its timeouts must fit in the step's `timeout`, and its cost is not in the run's.
+- **An agent CLI potok has no adapter for:** a shell step that prints JSON, checked by `output_schema`; for retries, put the check in `run` (`cmd && npm test`) with `attempts`, since `verify` is for agent steps.
 
 ## Scheduling with pi-tick
 
@@ -211,3 +219,4 @@ pi-tick add nightly-fix --agent command --prompt "exec potok run .potok/fix_test
 - `--timeout-ms` above the worst case `potok validate` prints (2h11m here, so 150 minutes).
 - `--kill-grace-ms 15000` leaves potok time to record the end. Stop a job with `pi-tick kill <id> --grace-ms 15000`.
 - pi-tick never retries a started command job; `attempts` in the workflow do that.
+- To be told when a job fails, add `--on-complete` with a hook such as `examples/notify-ntfy.sh` (push to ntfy). With cron or launchd instead, run `potok run <file>` and act on its exit code: its last output line is the summary line.
