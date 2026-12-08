@@ -17,7 +17,8 @@ export function loadSchema(file: string): Schema {
 
 export function compileSchema(schema: unknown): Schema {
   // `format` is an annotation here: validating it needs ajv-formats, and an unknown format must not throw.
-  const ajv = new Ajv2020({ allErrors: true, validateFormats: false });
+  // Not strict: valid schemas with annotations such as `example` must compile, and without warnings on stderr.
+  const ajv = new Ajv2020({ allErrors: true, validateFormats: false, strict: false });
   return { text: JSON.stringify(schema), validate: ajv.compile(schema as object) };
 }
 
