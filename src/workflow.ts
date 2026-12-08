@@ -213,6 +213,8 @@ function checkRefs(step: Step, inputs: Workflow["inputs"], above: Step[], errors
       errors.push(`${at}: no step ${id} above this one`);
     } else if (!step.ancestors.has(target.id)) {
       errors.push(`${at}: step ${id} is not a dependency of this one; add it to depends_on`);
+    } else if (field && target.agent && !target.schema) {
+      errors.push(`${at}: step ${id} has no output_schema; its output is text`);
     } else if (field && target.schema && !Object.hasOwn(isObject(target.schema.properties) ? target.schema.properties : {}, field)) {
       errors.push(`${at}: step ${id}'s output_schema has no property ${field}`);
     }

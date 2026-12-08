@@ -250,8 +250,15 @@ steps:
   ]);
 });
 
-test("a field of a step without output_schema is not checked", T, () => {
+test("a field of a shell step without output_schema is not checked", T, () => {
   assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    run: echo\n  - id: b\n    if: steps.a.output.x == 1\n    run: echo\n"), []);
+});
+
+test("an agent step without output_schema has no fields: its output is text", T, () => {
+  assert.deepEqual(errors("name: a\nsteps:\n  - id: a\n    agent: claude\n    prompt: x\n  - id: b\n    if: steps.a.output.result == fail\n    agent: pi\n    prompt: \"{{steps.a.output}} {{steps.a.output.x}}\"\n"), [
+    "step b: prompt steps.a.output.x: step a has no output_schema; its output is text",
+    "step b: if steps.a.output.result: step a has no output_schema; its output is text",
+  ]);
 });
 
 test("only inputs. and steps. are templates; output fields may be camelCase or kebab-case", T, () => {
